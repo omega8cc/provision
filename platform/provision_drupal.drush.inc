@@ -1300,30 +1300,82 @@ function _provision_drupal_archive_static_store($url, $prefix = 'DELETE') {
  * (measured 0555 on a site deleted before its first Verify; a Verify sets
  * 0755); unlink() of anything inside then fails and the directory survives
  * the Delete task with its settings.php. Directories only, symlinks never
- * followed, best effort (chmod needs ownership, not write permission).
+ * followed, best effort (chmod needs ownership, not write permission). The
+ * walk works from inside each directory, as _provision_recursive_delete()
+ * does, so a link swapped in for a directory while it runs is never followed.
  */
 function _provision_drupal_make_tree_writable($path) {
+  clearstatcache();
   if (!is_dir($path) || is_link($path)) {
     return;
   }
-  $perms = @fileperms($path);
-  if ($perms !== FALSE && (($perms & 0700) != 0700)) {
-    @chmod($path, ($perms & 0777) | 0700);
+  $home = getcwd();
+  $here = _provision_drupal_make_tree_writable_enter($path);
+  if ($here !== FALSE) {
+    _provision_drupal_make_tree_writable_walk($here);
   }
-  $d = @dir($path);
-  if (empty($d)) {
-    return;
+  if ($home === FALSE || !@chdir($home)) {
+    @chdir(dirname($path));
   }
-  while (($entry = $d->read()) !== FALSE) {
+}
+
+/**
+ * Enter $target as _provision_recursive_delete_enter() does, then give the
+ * working directory its owner's bits.
+ *
+ * A directory its owner cannot enter gets the bits by its name first, before
+ * any change of directory: the one step taken by name, and only where lstat()
+ * reads a directory its owner may not enter.
+ */
+function _provision_drupal_make_tree_writable_enter($target) {
+  clearstatcache();
+  $l = @lstat($target);
+  if ($l === FALSE || ($l['mode'] & 0170000) != 0040000) {
+    return FALSE;
+  }
+  if (!($l['mode'] & 0100)) {
+    @chmod($target, ($l['mode'] & 0777) | 0700);
+  }
+  $here = _provision_recursive_delete_enter($target);
+  if ($here === FALSE) {
+    return FALSE;
+  }
+  if (($here['mode'] & 0700) != 0700) {
+    @chmod('.', ($here['mode'] & 0777) | 0700);
+  }
+  return $here;
+}
+
+/**
+ * Walk the working directory's subdirectories; FALSE once the walk can no
+ * longer tell where it is, and nothing more is changed.
+ */
+function _provision_drupal_make_tree_writable_walk($here) {
+  $entries = @scandir('.');
+  if ($entries === FALSE) {
+    return TRUE;
+  }
+  foreach ($entries as $entry) {
     if ($entry == '.' || $entry == '..') {
       continue;
     }
-    $entry_path = $path . '/' . $entry;
-    if (is_dir($entry_path) && !is_link($entry_path)) {
-      _provision_drupal_make_tree_writable($entry_path);
+    clearstatcache();
+    $l = @lstat($entry);
+    if ($l === FALSE || ($l['mode'] & 0170000) != 0040000) {
+      continue;
+    }
+    $in = _provision_drupal_make_tree_writable_enter($entry);
+    if ($in !== FALSE) {
+      if (!_provision_drupal_make_tree_writable_walk($in)) {
+        return FALSE;
+      }
+      @chdir('..');
+    }
+    if (!_provision_recursive_delete_is_here($here)) {
+      return FALSE;
     }
   }
-  $d->close();
+  return TRUE;
 }
 
 /**
