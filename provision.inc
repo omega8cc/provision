@@ -4245,23 +4245,27 @@ function provision_save_platform_data() {
  *  * carry error codes along the way (returns TRUE only if all operations return TRUE)
  *  * remove any type of files encountered (not files and directories)
  *  * do not follow symlink directories
+ *  * walk from inside each folder: a folder is entered by its name and only
+ *    walked once the folder entered is the one lstat() read, so a link swapped
+ *    in for a folder while the walk runs is never followed
  *
  * @see file_unmanaged_delete_recursive()
  */
 function _provision_recursive_delete($path) {
   $ret = 1;
+  clearstatcache();
   // is_dir() follows symlinks, so it can return true on a symlink
   if (is_dir($path) && !is_link($path)) {
-    $d = dir($path);
-    if (!empty($d)) {
-      while (($entry = $d->read()) !== FALSE) {
-        if ($entry == '.' || $entry == '..') {
-          continue;
-        }
-        $entry_path = $path . '/' . $entry;
-        $ret &= _provision_recursive_delete($entry_path);
-      }
-      $d->close();
+    $home = getcwd();
+    $abort = FALSE;
+    // The walk finds its way back by the folder's full path.
+    $base = ($path[0] != '/' && $home !== FALSE) ? $home . '/' . $path : $path;
+    $top = _provision_recursive_delete_enter($path);
+    if ($top !== FALSE) {
+      $ret = _provision_recursive_delete_walk($base, $top, $abort);
+    }
+    if ($home === FALSE || !@chdir($home)) {
+      @chdir(dirname($path));
     }
 
     $rm = provision_file()->rmdir($path)
@@ -4275,6 +4279,98 @@ function _provision_recursive_delete($path) {
       ->fail('Deleting @path file failed.')
       ->status();
     $ret = $ret && $rm;
+  }
+  return $ret;
+}
+
+/**
+ * Enter the folder $target names, only as the folder lstat() reads there.
+ *
+ * @return
+ *   The entered folder's stat() array, or FALSE when $target is no folder, it
+ *   cannot be entered, or what was entered is not that folder (a link swapped
+ *   in after the lstat(): the working folder is then wherever it led).
+ */
+function _provision_recursive_delete_enter($target) {
+  clearstatcache();
+  $want = @lstat($target);
+  if ($want === FALSE || ($want['mode'] & 0170000) != 0040000) {
+    return FALSE;
+  }
+  if (!@chdir($target)) {
+    return FALSE;
+  }
+  clearstatcache();
+  $here = @stat('.');
+  if ($here === FALSE || $here['dev'] != $want['dev'] || $here['ino'] != $want['ino']) {
+    return FALSE;
+  }
+  return $here;
+}
+
+/**
+ * Whether the working folder is the folder $stat was read from.
+ */
+function _provision_recursive_delete_is_here($stat) {
+  clearstatcache();
+  $now = @stat('.');
+  return $now !== FALSE && $now['dev'] == $stat['dev'] && $now['ino'] == $stat['ino'];
+}
+
+/**
+ * Empty the working folder, $label being its path for the messages.
+ *
+ * Every entry is removed by its name in the working folder, never by a path
+ * from the top, so no folder on the way can be swapped for a link. $abort is
+ * set when the walk can no longer tell where it is; nothing more is removed.
+ */
+function _provision_recursive_delete_walk($label, $here, &$abort) {
+  $ret = TRUE;
+  $entries = @scandir('.');
+  if ($entries === FALSE) {
+    return $ret;
+  }
+  foreach ($entries as $entry) {
+    if ($abort) {
+      return FALSE;
+    }
+    if ($entry == '.' || $entry == '..') {
+      continue;
+    }
+    $entry_label = $label . '/' . $entry;
+    clearstatcache();
+    $l = @lstat($entry);
+    if ($l !== FALSE && ($l['mode'] & 0170000) == 0040000) {
+      $in = _provision_recursive_delete_enter($entry);
+      if ($in !== FALSE) {
+        $ret = _provision_recursive_delete_walk($entry_label, $in, $abort) && $ret;
+        if ($abort) {
+          return FALSE;
+        }
+        @chdir('..');
+      }
+      // Back where this walk was, or stop: a refused or moved folder may
+      // have left the working folder anywhere.
+      if (!_provision_recursive_delete_is_here($here)) {
+        if (!@chdir($label) || !_provision_recursive_delete_is_here($here)) {
+          $abort = TRUE;
+          drush_log(dt('Deleting @path directory failed.', array('@path' => $entry_label)), 'warning');
+          return FALSE;
+        }
+      }
+      $rm = @rmdir($entry);
+      if (!$rm) {
+        drush_log(dt('Deleting @path directory failed.', array('@path' => $entry_label)), 'warning');
+      }
+      $ret = $ret && $rm;
+    }
+    else {
+      $rm = (is_file($entry) || is_link($entry)) ? @unlink($entry) : TRUE;
+      if (!$rm) {
+        drush_log(dt('Deleting @path file failed.', array('@path' => $entry_label)), 'warning');
+      }
+      $ret = $ret && $rm;
+    }
   }
   return $ret;
 }
