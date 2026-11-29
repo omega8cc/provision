@@ -1323,22 +1323,22 @@ function _provision_drupal_make_tree_writable($path) {
  * Enter $target as _provision_recursive_delete_enter() does, then give the
  * working directory its owner's bits.
  *
- * A directory its owner cannot enter gets the bits by its name first: the one
- * step taken by name, and only where the directory refused its owner.
+ * A directory its owner cannot enter gets the bits by its name first, before
+ * any change of directory: the one step taken by name, and only where lstat()
+ * reads a directory its owner may not enter.
  */
 function _provision_drupal_make_tree_writable_enter($target) {
+  clearstatcache();
+  $l = @lstat($target);
+  if ($l === FALSE || ($l['mode'] & 0170000) != 0040000) {
+    return FALSE;
+  }
+  if (!($l['mode'] & 0100)) {
+    @chmod($target, ($l['mode'] & 0777) | 0700);
+  }
   $here = _provision_recursive_delete_enter($target);
   if ($here === FALSE) {
-    clearstatcache();
-    $l = @lstat($target);
-    if ($l === FALSE || ($l['mode'] & 0170000) != 0040000 || ($l['mode'] & 0100)) {
-      return FALSE;
-    }
-    @chmod($target, ($l['mode'] & 0777) | 0700);
-    $here = _provision_recursive_delete_enter($target);
-    if ($here === FALSE) {
-      return FALSE;
-    }
+    return FALSE;
   }
   if (($here['mode'] & 0700) != 0700) {
     @chmod('.', ($here['mode'] & 0777) | 0700);
