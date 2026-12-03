@@ -1354,8 +1354,11 @@ server {
 ###  nginx virtual domains
 #######################################################
 
-# virtual hosts
+# virtual hosts: this server's own vhosts load before platform.d, which
+# pulls in the hosted accounts' vhosts, because nginx keeps the first server
+# block loaded for a name: an account naming one of this server's sites must
+# not take it over
 include  <?php print $http_pred_path ?>/*;
-include  <?php print $http_platformd_path ?>/*;
 include  <?php print $http_vhostd_path ?>/*;
+include  <?php print $http_platformd_path ?>/*;
 include  <?php print $http_postd_path ?>/*;
