@@ -77,6 +77,14 @@ if (!$nginx_has_ktls && $server->nginx_has_ktls) {
   $nginx_has_ktls = $server->nginx_has_ktls;
 }
 
+$nginx_has_pq_groups = d('@server_master')->nginx_has_pq_groups;
+if (!$nginx_has_pq_groups) {
+  $nginx_has_pq_groups = drush_get_option('nginx_has_pq_groups');
+}
+if (!$nginx_has_pq_groups && $server->nginx_has_pq_groups) {
+  $nginx_has_pq_groups = $server->nginx_has_pq_groups;
+}
+
 $nginx_has_gzip = d('@server_master')->nginx_has_gzip;
 if (!$nginx_has_gzip) {
   $nginx_has_gzip = drush_get_option('nginx_has_gzip');
@@ -243,6 +251,14 @@ if ($nginx_has_gzip) {
   ssl_session_cache   shared:SSL:10m;
 
  ## SSL protocols, ciphers and settings
+<?php if ($nginx_has_pq_groups): ?>
+  # The hybrid post-quantum groups are the first preference class: a client
+  # that lists any of them gets one, asked for a new key share if it sent
+  # another, and the library's default list follows. A plain colon list is a
+  # single class, where a client sending a classical share keeps it. "?" skips
+  # a name this OpenSSL lacks; one unknown name would fail the config test.
+  ssl_ecdh_curve ?X25519MLKEM768:?SecP384r1MLKEM1024:?SecP256r1MLKEM768/DEFAULT;
+<?php endif; ?>
   ssl_protocols TLSv1.2 TLSv1.3;
   ssl_ciphers TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-SHA384:ECDHE-ECDSA-AES256-SHA384:AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES256-CCM:DHE-RSA-AES256-CCM8:DHE-RSA-AES128-CCM:DHE-RSA-AES128-CCM8:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:DHE-RSA-AES128-GCM-SHA256:DHE-DSS-AES128-GCM-SHA256:kEDH+AESGCM:ECDHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES256-SHA:ECDHE-ECDSA-AES256-SHA:DHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA:DHE-DSS-AES128-SHA256:DHE-RSA-AES256-SHA256:DHE-DSS-AES256-SHA:DHE-RSA-AES256-SHA:AES128-GCM-SHA256:AES128-SHA256:AES256-SHA256:AES128-SHA:AES256-SHA:AES:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!aECDH:!EDH-DSS-DES-CBC3-SHA:!EDH-RSA-DES-CBC3-SHA:!KRB5-DES-CBC3-SHA:!ECDHE-ECDSA-AES256-SHA384:!ECDHE-ECDSA-AES128-SHA256;
   ssl_prefer_server_ciphers  on;
