@@ -43,6 +43,7 @@ class Provision_Service_http_nginx_ssl extends Provision_Service_http_ssl {
     $this->server->setProperty('nginx_has_http2', FALSE);
     $this->server->setProperty('nginx_has_http3', FALSE);
     $this->server->setProperty('nginx_has_ktls', FALSE);
+    $this->server->setProperty('nginx_has_pq_groups', FALSE);
     $this->server->setProperty('nginx_has_gzip', FALSE);
     $this->server->setProperty('provision_db_cloaking', TRUE);
     $this->server->setProperty('phpfpm_mode', 'port');
@@ -80,6 +81,14 @@ class Provision_Service_http_nginx_ssl extends Provision_Service_http_ssl {
     // compiled-in capability, to shed the OpenSSL 3.2+ kTLS RX EIO storm.
     if (provision_file()->exists("/etc/nginx/no_ktls.conf")->status()) {
       $this->server->nginx_has_ktls = FALSE;
+    }
+    // Hybrid post-quantum key exchange groups, in the group list syntax of
+    // OpenSSL 3.5 (tuples, "?" marks, DEFAULT): only on 3.5 or a later 3.x
+    // minor, as built and, when nginx says so, as running.
+    $this->server->nginx_has_pq_groups = preg_match("/built with OpenSSL 3\.([5-9]|[1-9][0-9])\./", implode('', drush_shell_exec_output()), $match);
+    if (preg_match("/running with OpenSSL/", implode('', drush_shell_exec_output()), $match)
+      && !preg_match("/running with OpenSSL 3\.([5-9]|[1-9][0-9])\./", implode('', drush_shell_exec_output()), $match)) {
+      $this->server->nginx_has_pq_groups = FALSE;
     }
     $this->server->nginx_has_gzip = preg_match("/http_gzip_static_module/", implode('', drush_shell_exec_output()), $match);
 
@@ -133,6 +142,14 @@ class Provision_Service_http_nginx_ssl extends Provision_Service_http_ssl {
     // compiled-in capability, to shed the OpenSSL 3.2+ kTLS RX EIO storm.
     if (provision_file()->exists("/etc/nginx/no_ktls.conf")->status()) {
       $this->server->nginx_has_ktls = FALSE;
+    }
+    // Hybrid post-quantum key exchange groups, in the group list syntax of
+    // OpenSSL 3.5 (tuples, "?" marks, DEFAULT): only on 3.5 or a later 3.x
+    // minor, as built and, when nginx says so, as running.
+    $this->server->nginx_has_pq_groups = preg_match("/built with OpenSSL 3\.([5-9]|[1-9][0-9])\./", implode('', drush_shell_exec_output()), $match);
+    if (preg_match("/running with OpenSSL/", implode('', drush_shell_exec_output()), $match)
+      && !preg_match("/running with OpenSSL 3\.([5-9]|[1-9][0-9])\./", implode('', drush_shell_exec_output()), $match)) {
+      $this->server->nginx_has_pq_groups = FALSE;
     }
     $this->server->nginx_has_gzip = preg_match("/http_gzip_static_module/", implode('', drush_shell_exec_output()), $match);
 
