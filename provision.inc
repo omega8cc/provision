@@ -8686,3 +8686,68 @@ function provision_site_database_bytes() {
     return 0;
   }
 }
+
+/**
+ * The CA file a database link to $host is checked against, or FALSE.
+ *
+ * An account in remote database mode whose _THIS_DB_TLS=YES has passed a
+ * checked connection to its server gets two files from BOA, both readable by
+ * the account's backend and its sites: /data/conf/<account>_db_tls_host.txt,
+ * the server's name as the account reaches it, and
+ * /data/conf/<account>_db_tls_ca.pem, the CA its certificate is checked
+ * against. The account is the user this process runs as. A link to any other
+ * host, localhost included, and every link of an account without both files,
+ * is left as it was. PHP 5.6-safe.
+ */
+function provision_db_tls_ca($host) {
+  static $tls = NULL;
+  if ($tls === NULL) {
+    $tls = array('host' => '', 'ca' => '');
+    $user = '';
+    if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
+      $pw = posix_getpwuid(posix_geteuid());
+      if (is_array($pw) && isset($pw['name'])) {
+        $user = (string) $pw['name'];
+      }
+    }
+    if ($user !== '' && preg_match('/^[a-z0-9._-]+$/', $user)) {
+      $host_file = '/data/conf/' . $user . '_db_tls_host.txt';
+      $ca_file = '/data/conf/' . $user . '_db_tls_ca.pem';
+      if (@is_file($host_file) && @is_file($ca_file) && @is_readable($ca_file)) {
+        $tls['host'] = trim((string) @file_get_contents($host_file));
+        $tls['ca'] = $ca_file;
+      }
+    }
+  }
+  if ($tls['host'] === '' || (string) $host !== $tls['host']) {
+    return FALSE;
+  }
+  return $tls['ca'];
+}
+
+/**
+ * The PDO attribute that gives the MySQL driver its CA file, or FALSE.
+ *
+ * PHP 8.4 adds Pdo\Mysql::ATTR_SSL_CA and 8.5 deprecates the older
+ * PDO::MYSQL_ATTR_SSL_CA, so the newer name is read first. PHP 5.6-safe.
+ */
+function provision_db_tls_pdo_key() {
+  if (defined('Pdo\Mysql::ATTR_SSL_CA')) {
+    return constant('Pdo\Mysql::ATTR_SSL_CA');
+  }
+  if (defined('PDO::MYSQL_ATTR_SSL_CA')) {
+    return constant('PDO::MYSQL_ATTR_SSL_CA');
+  }
+  return FALSE;
+}
+
+/**
+ * Whether this PHP can open TLS to a server that allows TLS 1.2 or later.
+ *
+ * PHP 5.6, 7.0 and 7.1 give mysqlnd a stream that offers TLS 1.0 alone, so a
+ * link given a CA there fails to connect: below 7.2 the link is left as it
+ * was. PHP 5.6-safe.
+ */
+function provision_db_tls_php_ok() {
+  return PHP_VERSION_ID >= 70200 && provision_db_tls_pdo_key() !== FALSE;
+}

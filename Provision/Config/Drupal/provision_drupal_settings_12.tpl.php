@@ -233,6 +233,24 @@ if (isset($_SERVER['db_name'])) {
     '%db_name' => $this->creds['db_name'])); ?>";
 
 <?php endif; ?>
+<?php if (!empty($this->db_tls_ca)): ?>
+
+  /**
+   * BOA checks this site's link to its remote database server over TLS: the
+   * server's certificate must check against this CA and name the host. A PHP
+   * below 7.2 cannot open that TLS, and BOA takes the CA away when the account
+   * no longer asks for it: then the link stays as it was.
+   */
+  if (PHP_VERSION_ID >= 70200 && is_readable('<?php print $this->db_tls_ca; ?>')
+    && isset($databases['default']['default']) && is_array($databases['default']['default'])) {
+    $boa_db_tls_key = defined('Pdo\\Mysql::ATTR_SSL_CA') ? constant('Pdo\\Mysql::ATTR_SSL_CA')
+      : (defined('PDO::MYSQL_ATTR_SSL_CA') ? constant('PDO::MYSQL_ATTR_SSL_CA') : NULL);
+    if ($boa_db_tls_key !== NULL) {
+      $databases['default']['default']['pdo'][$boa_db_tls_key] = '<?php print $this->db_tls_ca; ?>';
+    }
+    unset($boa_db_tls_key);
+  }
+<?php endif; ?>
 
   /**
   * PHP settings: (managed in BOA via site and platform level INI files)

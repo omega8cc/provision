@@ -3900,7 +3900,9 @@ function _provision_find_profile_languages($profile_path) {
  * connection literals every site's settings.php consumes, and the live
  * password additionally sits in a pass file the same chain prefers. Both are
  * world-readable by design (the web runtime reads them as the site user), so
- * the account user running Provision tasks can read them too. Parse the
+ * the account user running Provision tasks can read them too; where each
+ * account has a Valkey login of its own, the pass file is root's and the
+ * account's own login and database are used instead. Parse the
  * rendered literals instead of re-deriving any value: these files are the
  * system of record for what the sites actually connect to. Returns FALSE when
  * the box has no such wiring (e.g. vanilla Aegir), which callers treat as
@@ -3939,7 +3941,30 @@ function _provision_valkey_conf() {
       $pass = $pass_live;
     }
   }
-  return array('host' => $host, 'port' => $port, 'pass' => $pass);
+  $conf = array('host' => $host, 'port' => $port, 'pass' => $pass, 'user' => '', 'db' => NULL);
+  // Where each account has a Valkey login and a database of its own, its
+  // sites cache there and nowhere else, and the task's user (the account's,
+  // or aegir for the master) reaches no other: the login is the one its own
+  // group reads, as the sites' command line takes it (global-if-valkey.inc).
+  if (is_file('/data/conf/valkey/acct/armed') && function_exists('posix_geteuid')
+      && posix_geteuid() !== 0) {
+    $conf['user'] = FALSE;
+    $grp = function_exists('posix_getgrgid') ? @posix_getgrgid(posix_getegid()) : FALSE;
+    if (is_array($grp) && isset($grp['name']) && preg_match('/^[a-z0-9][a-z0-9._-]{0,63}$/', $grp['name'])) {
+      $login_file = '/data/conf/valkey/acct/' . $grp['name'] . '.inc';
+      $st = @lstat($login_file);
+      if (is_array($st) && ($st['mode'] & 0170000) === 0100000 && $st['uid'] === 0 && is_readable($login_file)) {
+        $f = preg_split('/\s+/', trim((string) @file_get_contents($login_file, FALSE, NULL, 0, 256)));
+        if (count($f) === 3 && preg_match('/^[a-z0-9][a-z0-9._-]{0,63}$/', $f[0])
+            && preg_match('/^[1-9][0-9]{0,4}$/', $f[1]) && preg_match('/^[A-Za-z0-9]{16,128}$/', $f[2])) {
+          $conf['user'] = $f[0];
+          $conf['db'] = (int) $f[1];
+          $conf['pass'] = $f[2];
+        }
+      }
+    }
+  }
+  return $conf;
 }
 
 /**
@@ -4278,7 +4303,20 @@ function _provision_valkey_purge_prefixes($prefixes, $uri, $keep = '') {
     return FALSE;
   }
   stream_set_timeout($fp, 5);
-  if ($conf['pass'] !== '') {
+  if ($conf['user'] === FALSE) {
+    drush_log(dt('VALKEY/PURGE this account has no Valkey login of its own; stale cache keys for !uri may remain', array('!uri' => $uri)), 'warning');
+    fclose($fp);
+    return FALSE;
+  }
+  if ($conf['user'] !== '') {
+    $reply = _provision_valkey_cmd($fp, array('AUTH', $conf['user'], $conf['pass']));
+    if ($reply === FALSE || $reply['type'] !== 'status') {
+      drush_log(dt('VALKEY/PURGE authentication failed; stale cache keys for !uri may remain', array('!uri' => $uri)), 'warning');
+      fclose($fp);
+      return FALSE;
+    }
+  }
+  elseif ($conf['pass'] !== '') {
     $reply = _provision_valkey_cmd($fp, array('AUTH', $conf['pass']));
     if ($reply === FALSE || $reply['type'] !== 'status') {
       drush_log(dt('VALKEY/PURGE authentication failed; stale cache keys for !uri may remain', array('!uri' => $uri)), 'warning');
@@ -4294,13 +4332,18 @@ function _provision_valkey_purge_prefixes($prefixes, $uri, $keep = '') {
   // fallback: probing past the configured databases count is benign (see the
   // SELECT handling below).
   $dbs = array();
-  $reply = _provision_valkey_cmd($fp, array('INFO', 'keyspace'));
+  $reply = $conf['user'] !== '' ? array('type' => 'own', 'value' => '')
+    : _provision_valkey_cmd($fp, array('INFO', 'keyspace'));
   if ($reply === FALSE) {
     drush_log(dt('VALKEY/PURGE connection lost while enumerating databases; stale cache keys for !uri may remain', array('!uri' => $uri)), 'warning');
     fclose($fp);
     return FALSE;
   }
-  if ($reply['type'] === 'bulk' && is_string($reply['value'])) {
+  if ($reply['type'] === 'own') {
+    // The account's login reaches its own database only.
+    $dbs = array($conf['db']);
+  }
+  elseif ($reply['type'] === 'bulk' && is_string($reply['value'])) {
     if (preg_match_all('/^db(\d+):/m', $reply['value'], $m)) {
       $dbs = $m[1];
     }
