@@ -26,9 +26,10 @@ function _provision_grav_install() {
       dt('Could not create the first admin account for !uri.', array('!uri' => d()->uri)));
   }
 
-  // The one-time surfacing contract (parallel of the Drupal one-time login
-  // link): the task log carries the credentials once; nothing here persists
-  // them. The hosting_grav frontend decides the welcome-email plumbing.
+  // The Grav counterpart of the Drupal one-time login link: the task options
+  // carry the new password to the control panel, which keeps it with the
+  // login link for 24 hours and shows it once on the site page. The task log
+  // names only the account, and nothing here keeps the password.
   drush_log(dt('Created admin account "!user" (!email) for !uri.',
     array('!user' => $username, '!email' => $email, '!uri' => d()->uri)), 'ok');
   drush_set_option('grav_admin_username', $username);
