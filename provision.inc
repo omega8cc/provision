@@ -8726,6 +8726,22 @@ function provision_db_tls_ca($host) {
 }
 
 /**
+ * The PDO attribute that gives the MySQL driver its CA file, or FALSE.
+ *
+ * PHP 8.4 adds Pdo\Mysql::ATTR_SSL_CA and 8.5 deprecates the older
+ * PDO::MYSQL_ATTR_SSL_CA, so the newer name is read first. PHP 5.6-safe.
+ */
+function provision_db_tls_pdo_key() {
+  if (defined('Pdo\Mysql::ATTR_SSL_CA')) {
+    return constant('Pdo\Mysql::ATTR_SSL_CA');
+  }
+  if (defined('PDO::MYSQL_ATTR_SSL_CA')) {
+    return constant('PDO::MYSQL_ATTR_SSL_CA');
+  }
+  return FALSE;
+}
+
+/**
  * Whether this PHP can open TLS to a server that allows TLS 1.2 or later.
  *
  * PHP 5.6, 7.0 and 7.1 give mysqlnd a stream that offers TLS 1.0 alone, so a
@@ -8733,5 +8749,5 @@ function provision_db_tls_ca($host) {
  * was. PHP 5.6-safe.
  */
 function provision_db_tls_php_ok() {
-  return PHP_VERSION_ID >= 70200 && defined('PDO::MYSQL_ATTR_SSL_CA');
+  return PHP_VERSION_ID >= 70200 && provision_db_tls_pdo_key() !== FALSE;
 }

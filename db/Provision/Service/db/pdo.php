@@ -84,7 +84,7 @@ class Provision_Service_db_pdo extends Provision_Service_db {
       drush_log(dt('The database link to @host is not checked over TLS: PHP @php cannot open TLS 1.2.', array('@host' => $host, '@php' => PHP_VERSION)), 'warning');
       return;
     }
-    $options[PDO::MYSQL_ATTR_SSL_CA] = $ca;
+    $options[provision_db_tls_pdo_key()] = $ca;
   }
 
   function ensure_connected() {
