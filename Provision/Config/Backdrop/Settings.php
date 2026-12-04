@@ -131,21 +131,13 @@ class Provision_Config_Backdrop_Settings extends Provision_Config {
   /**
    * Generate a non-empty, URL-safe hash salt.
    *
-   * Kept 5.6-safe (this runs in the Provision backend): openssl if available,
-   * otherwise an mt_rand byte string. The value only needs to be non-empty and
-   * unpredictable; Backdrop uses it verbatim as $settings['hash_salt'].
+   * 55 bytes from the system's secure random source (provision_random_bytes(),
+   * which throws rather than fall back to a guessable generator), the size and
+   * the encoding Drupal core's Crypt::randomBytesBase64(55) gives. Backdrop uses
+   * it verbatim as $settings['hash_salt'] and signs its tokens and one-time
+   * login links with it, so it must not be predictable.
    */
   function random_hash_salt() {
-    $raw = FALSE;
-    if (function_exists('openssl_random_pseudo_bytes')) {
-      $raw = openssl_random_pseudo_bytes(55);
-    }
-    if ($raw === FALSE || $raw === '') {
-      $raw = '';
-      for ($i = 0; $i < 55; $i++) {
-        $raw .= chr(mt_rand(0, 255));
-      }
-    }
-    return rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+    return rtrim(strtr(base64_encode(provision_random_bytes(55)), '+/', '-_'), '=');
   }
 }
