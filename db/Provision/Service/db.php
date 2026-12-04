@@ -624,7 +624,7 @@ class Provision_Service_db extends Provision_Service {
    * gets its arguments as before, with a warning. PHP 5.6-safe.
    */
   function db_tls_tool_option($tool_path, $host) {
-    $ca = provision_db_tls_ca($host);
+    $ca = function_exists('provision_db_tls_ca') ? provision_db_tls_ca($host) : FALSE;
     if ($ca === FALSE) {
       return '';
     }

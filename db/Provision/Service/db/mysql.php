@@ -1699,7 +1699,7 @@ port=%s
     // A checked TLS link where BOA armed one for this host
     // (provision_db_tls_ca()): the client refuses a server whose certificate
     // does not check or does not name the host, instead of taking it plain.
-    $tls_ca = provision_db_tls_ca($db_host);
+    $tls_ca = function_exists('provision_db_tls_ca') ? provision_db_tls_ca($db_host) : FALSE;
     if ($tls_ca !== FALSE) {
       $mycnf .= 'ssl-ca=' . $tls_ca . PHP_EOL . 'ssl-mode=VERIFY_IDENTITY' . PHP_EOL;
     }

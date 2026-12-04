@@ -76,7 +76,7 @@ class Provision_Service_db_pdo extends Provision_Service_db {
    */
   function tls_options(&$options) {
     $host = isset($this->creds['host']) ? $this->creds['host'] : '';
-    $ca = provision_db_tls_ca($host);
+    $ca = function_exists('provision_db_tls_ca') ? provision_db_tls_ca($host) : FALSE;
     if ($ca === FALSE) {
       return;
     }
