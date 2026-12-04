@@ -1540,7 +1540,7 @@ class Provision_Service_db_mysql extends Provision_Service_db_pdo {
               . ' --directory=' . escapeshellarg($oct_db_dirx)
               . ' --threads=' . escapeshellarg($threads)
               . ' --drop-table=DROP' . $this->myloader_binlog_option($myloader_path)
-              . $definer_option
+              . $definer_option . $this->db_tls_tool_option($myloader_path, $oct_db_host)
               . ' --verbose=2';
             if (provision_file()->exists($myquick_creds_log)->status()) {
               drush_log(dt("MyQuick import_dump mysql.php Cmd @var", array('@var' => $this->masked_command($command, $oct_db_pass))), 'info');
@@ -1694,6 +1694,14 @@ port=%s
 
     if ($this->server->utf8mb4_is_supported) {
       $mycnf .= "default-character-set=utf8mb4" . PHP_EOL;
+    }
+
+    // A checked TLS link where BOA armed one for this host
+    // (provision_db_tls_ca()): the client refuses a server whose certificate
+    // does not check or does not name the host, instead of taking it plain.
+    $tls_ca = provision_db_tls_ca($db_host);
+    if ($tls_ca !== FALSE) {
+      $mycnf .= 'ssl-ca=' . $tls_ca . PHP_EOL . 'ssl-mode=VERIFY_IDENTITY' . PHP_EOL;
     }
 
     return $mycnf;
@@ -2888,6 +2896,7 @@ port=%s
           . ' --port=' . escapeshellarg($oct_db_port)
           . ' --outputdir=' . escapeshellarg($oct_db_dirx)
           . $rows_opt . $this->mydumper_objects_option($mydumper_path) . $locks_opt
+          . $this->db_tls_tool_option($mydumper_path, $oct_db_host)
           . ' --build-empty-files --threads=' . escapeshellarg($threads)
           . ' --long-query-guard=900 --clear' . $trx_opt . ' --verbose=3 < /dev/null';
         if (provision_file()->exists($myquick_creds_log)->status()) {

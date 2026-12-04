@@ -616,6 +616,30 @@ class Provision_Service_db extends Provision_Service {
   }
 
   /**
+   * The options that give mydumper or myloader a checked TLS link, or ''.
+   *
+   * Only for the host provision_db_tls_ca() names: the tool then refuses a
+   * server whose certificate does not check or does not name the host. A
+   * build whose --help, read whatever it exits with, lacks --ssl-mode or --ca
+   * gets its arguments as before, with a warning. PHP 5.6-safe.
+   */
+  function db_tls_tool_option($tool_path, $host) {
+    $ca = provision_db_tls_ca($host);
+    if ($ca === FALSE) {
+      return '';
+    }
+    drush_shell_exec($tool_path . ' --help');
+    $help = implode("\n", drush_shell_exec_output());
+    foreach (array('--ssl-mode', '--ca') as $option) {
+      if (!preg_match('/^\s+' . preg_quote($option, '/') . '(\s|=|$)/m', $help)) {
+        drush_log(dt('The database link of @tool to @host is not checked over TLS: this build has no @option.', array('@tool' => basename($tool_path), '@host' => $host, '@option' => $option)), 'warning');
+        return '';
+      }
+    }
+    return ' --ssl-mode=VERIFY_IDENTITY --ca=' . escapeshellarg($ca);
+  }
+
+  /**
    * The option that bounds a fast dump's lock waits, or ''.
    *
    * A FLUSH TABLES WITH READ LOCK whose mydumper is killed while it waits
@@ -1033,7 +1057,7 @@ class Provision_Service_db extends Provision_Service {
               . ' --directory=' . escapeshellarg($oct_db_dirx)
               . ' --threads=' . escapeshellarg($threads)
               . ' --drop-table=DROP' . $this->myloader_binlog_option($myloader_path)
-              . $definer_option
+              . $definer_option . $this->db_tls_tool_option($myloader_path, $oct_db_host)
               . ' --verbose=2';
             if (provision_file()->exists($myquick_creds_log)->status()) {
               drush_log(dt("MyQuick import_site_database db.php Cmd @var", array('@var' => $this->masked_command($command, $oct_db_pass))), 'info');
