@@ -7,8 +7,9 @@
  * The Drupal flow mints a one-time login URL; Grav has no such mechanism, so
  * the honest equivalent is a password rotation on the first admin account:
  * regenerate the pre-hashed user/accounts/admin.yaml (the same writer the
- * install engine uses -- never the argv-leaking new-user CLI) and surface the
- * new credentials once via the task options, exactly like install does.
+ * install engine uses -- never the argv-leaking new-user CLI) and hand the
+ * new password to the control panel through the task options, exactly like
+ * install does; the panel shows it once on the site page.
  */
 
 function drush_provision_grav_provision_login_reset() {
