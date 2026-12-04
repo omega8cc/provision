@@ -53,6 +53,7 @@ class Provision_Service_db_pdo extends Provision_Service_db {
     if (defined('PDO::MYSQL_ATTR_GET_SERVER_PUBLIC_KEY')) {
       $options[PDO::MYSQL_ATTR_GET_SERVER_PUBLIC_KEY] = TRUE;
     }
+    $this->tls_options($options);
 
     drush_command_invoke_all_ref('provision_db_options_alter', $options, $this->dsn);
     try {
@@ -62,6 +63,28 @@ class Provision_Service_db_pdo extends Provision_Service_db {
     catch (PDOException $e) {
       return $quiet ? FALSE : drush_set_error('PROVISION_DB_CONNECT_FAIL', $e->getMessage());
     }
+  }
+
+  /**
+   * Adds the CA a remote database server's certificate is checked against.
+   *
+   * Only for the host provision_db_tls_ca() names. mysqlnd then checks the
+   * certificate and that it names the host it connects to; a server whose
+   * certificate does not check refuses the link instead of taking it plain.
+   * A PHP below 7.2 cannot open that TLS, so its link stays as it was, with a
+   * warning.
+   */
+  function tls_options(&$options) {
+    $host = isset($this->creds['host']) ? $this->creds['host'] : '';
+    $ca = function_exists('provision_db_tls_ca') ? provision_db_tls_ca($host) : FALSE;
+    if ($ca === FALSE) {
+      return;
+    }
+    if (!provision_db_tls_php_ok()) {
+      drush_log(dt('The database link to @host is not checked over TLS: PHP @php cannot open TLS 1.2.', array('@host' => $host, '@php' => PHP_VERSION)), 'warning');
+      return;
+    }
+    $options[provision_db_tls_pdo_key()] = $ca;
   }
 
   function ensure_connected() {
@@ -134,6 +157,7 @@ class Provision_Service_db_pdo extends Provision_Service_db {
     if (defined('PDO::MYSQL_ATTR_GET_SERVER_PUBLIC_KEY')) {
       $options[PDO::MYSQL_ATTR_GET_SERVER_PUBLIC_KEY] = TRUE;
     }
+    $this->tls_options($options);
     drush_command_invoke_all_ref('provision_db_options_alter', $options, $dsn);
     $user = isset($this->creds['user']) ? $this->creds['user'] : '';
     $pass = isset($this->creds['pass']) ? $this->creds['pass'] : '';

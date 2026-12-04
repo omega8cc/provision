@@ -8,6 +8,9 @@ class Provision_Config_Backdrop_Settings extends Provision_Config {
   public $template = 'provision_backdrop_settings.tpl.php';
   public $description = 'Backdrop settings.php file';
   public $creds = array();
+  // The CA a remote database server's certificate is checked against, or
+  // FALSE (provision_db_tls_ca()).
+  public $db_tls_ca = FALSE;
   protected $mode = 0440;
 
   function filename() {
@@ -47,6 +50,7 @@ class Provision_Config_Backdrop_Settings extends Provision_Config {
     foreach (array('db_type', 'db_user', 'db_passwd', 'db_host', 'db_name', 'db_port') as $key) {
       $this->creds[$key] = urldecode($this->data[$key]);
     }
+    $this->db_tls_ca = function_exists('provision_db_tls_ca') ? provision_db_tls_ca($this->creds['db_host']) : FALSE;
 
     $this->data['extra_config'] = "# Extra configuration from modules:\n";
     $this->data['extra_config'] .= join("\n", drush_command_invoke_all('provision_drupal_config', d()->uri, $this->data));
