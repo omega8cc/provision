@@ -4864,35 +4864,71 @@ function _provision_path_web_group_login($name) {
 }
 
 /**
- * Generate a random alphanumeric password.
+ * Generate a random password from the system's secure random source.
  *
- * This is a copy of Drupal core's user_password() function. We keep it
- * here in case we need this and don't have a bootstrapped Drupal
- * around.
+ * The alphabet is Drupal core's user_password() one: no 0, O, I, 1 or l, and
+ * nothing a settings file, an nginx parameter, SQL or a shell line would have
+ * to quote. Every reader of a site's database password accepts these 57
+ * characters, so they must stay the only ones. mt_rand() is not used: it is
+ * not meant for secrets, and its whole output follows from one 32-bit seed.
  *
- * @see user_password()
+ * Every character is equally likely: a byte at or above the largest multiple
+ * of 57 that fits in a byte is drawn again. The bytes come from random_bytes()
+ * on PHP 7 and later, else from OpenSSL when it reports them strong, else from
+ * /dev/urandom. With none of them it throws, which stops the task, rather than
+ * make a password that can be guessed.
+ *
+ * The default of 32 characters (about 187 bits) stays inside every limit a
+ * caller passes it through: bcrypt reads 72 bytes, Drupal's password field
+ * takes 128 and the database broker 1024.
  */
-function provision_password($length = 10) {
-  // This variable contains the list of allowable characters for the
-  // password. Note that the number 0 and the letter 'O' have been
-  // removed to avoid confusion between the two. The same is true
-  // of 'I', 1, and 'l'.
+function provision_password($length = 32) {
   $allowable_characters = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-  // Zero-based count of characters in the allowable list:
-  $len = strlen($allowable_characters) - 1;
-
-  // Declare the password as a blank string.
+  $count = strlen($allowable_characters);
+  $limit = 256 - (256 % $count);
+  $length = (int) $length;
   $pass = '';
-
-  // Loop the number of times specified by $length.
-  for ($i = 0; $i < $length; $i++) {
-
-    // Each iteration, pick a random character from the
-    // allowable string and append it to the password:
-    $pass .= $allowable_characters[mt_rand(0, $len)];
+  while (strlen($pass) < $length) {
+    // Eight bytes over what is left cover the ones drawn again, nearly always.
+    $want = $length - strlen($pass) + 8;
+    $bytes = FALSE;
+    if (function_exists('random_bytes')) {
+      try {
+        $bytes = random_bytes($want);
+      }
+      catch (Exception $e) {
+        $bytes = FALSE;
+      }
+    }
+    if (!is_string($bytes) && function_exists('openssl_random_pseudo_bytes')) {
+      $strong = FALSE;
+      try {
+        $bytes = openssl_random_pseudo_bytes($want, $strong);
+      }
+      catch (Exception $e) {
+        $bytes = FALSE;
+      }
+      if ($strong !== TRUE) {
+        $bytes = FALSE;
+      }
+    }
+    if (!is_string($bytes)) {
+      $fh = @fopen('/dev/urandom', 'rb');
+      if ($fh !== FALSE) {
+        $bytes = fread($fh, $want);
+        fclose($fh);
+      }
+    }
+    if (!is_string($bytes) || strlen($bytes) !== $want) {
+      throw new Exception('provision_password: no secure random source (random_bytes, OpenSSL or /dev/urandom), no password made');
+    }
+    for ($i = 0; $i < $want && strlen($pass) < $length; $i++) {
+      $byte = ord($bytes[$i]);
+      if ($byte < $limit) {
+        $pass .= $allowable_characters[$byte % $count];
+      }
+    }
   }
-
   return $pass;
 }
 
