@@ -4933,6 +4933,51 @@ function provision_password($length = 32) {
 }
 
 /**
+ * Read bytes from the system's secure random source, for a secret.
+ *
+ * The same sources as provision_password(), in its order: random_bytes() on
+ * PHP 7 and later, else OpenSSL when it reports the bytes strong, else
+ * /dev/urandom. With none of them it throws, which stops the task, rather
+ * than make a secret that can be guessed. provision_password() keeps its own
+ * copy of this, so that it stays whole where a test cuts it out alone.
+ */
+function provision_random_bytes($count) {
+  $count = (int) $count;
+  $bytes = FALSE;
+  if (function_exists('random_bytes')) {
+    try {
+      $bytes = random_bytes($count);
+    }
+    catch (Exception $e) {
+      $bytes = FALSE;
+    }
+  }
+  if (!is_string($bytes) && function_exists('openssl_random_pseudo_bytes')) {
+    $strong = FALSE;
+    try {
+      $bytes = openssl_random_pseudo_bytes($count, $strong);
+    }
+    catch (Exception $e) {
+      $bytes = FALSE;
+    }
+    if ($strong !== TRUE) {
+      $bytes = FALSE;
+    }
+  }
+  if (!is_string($bytes)) {
+    $fh = @fopen('/dev/urandom', 'rb');
+    if ($fh !== FALSE) {
+      $bytes = fread($fh, $count);
+      fclose($fh);
+    }
+  }
+  if ($count < 1 || !is_string($bytes) || strlen($bytes) !== $count) {
+    throw new Exception('provision_random_bytes: no secure random source (random_bytes, OpenSSL or /dev/urandom)');
+  }
+  return $bytes;
+}
+
+/**
  * Run a shell command that carries secrets, without echoing them.
  *
  * drush_shell_exec() prints "Executing: <command>" to stderr on every verbose

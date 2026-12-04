@@ -423,7 +423,10 @@ function _provision_txp_truncate_sessions($mysqli, $prefix = '') {
  * A live login cookie authenticates against the STORED nonce (txp_auth.php),
  * so a site that now answers at another name -- or a copy of it that answers
  * anywhere at all -- must invalidate every cookie minted against the old one.
- * Passwords are not touched: the nonce is the session salt, not the secret.
+ * Passwords are not touched. The new nonce must not be guessable, though:
+ * Textpattern's public side accepts a txp_login_public cookie that carries
+ * part of md5(nonce), so a predictable nonce would let anyone make one. Each
+ * comes from the system's secure random source, 32 hex characters as before.
  */
 function _provision_txp_rotate_nonces($mysqli, $prefix = '') {
   $users = $prefix . 'txp_users';
@@ -442,7 +445,7 @@ function _provision_txp_rotate_nonces($mysqli, $prefix = '') {
   $rotated = 0;
   $stmt = $mysqli->prepare("UPDATE " . $quoted . " SET nonce = ? WHERE user_id = ?");
   foreach ($ids as $id) {
-    $nonce = md5(uniqid(mt_rand(), TRUE));
+    $nonce = bin2hex(provision_random_bytes(16));
     $stmt->bind_param('si', $nonce, $id);
     $stmt->execute();
     $rotated++;

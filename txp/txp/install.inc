@@ -46,8 +46,9 @@ if ($db_name === '' || $db_user === '') {
 }
 $shim_db_host = $db_host . ($db_port ? ':' . $db_port : '');
 
-// Admin account: name fixed, password minted here and surfaced via the
-// login/welcome plumbing options the frontend consumes.
+// Admin account: name fixed, password made here for the installer only. The
+// owner signs in through a one-time password-reset link (below), never with
+// this password.
 $admin_user = 'admin';
 $admin_pass = provision_password(16);
 $client_email = drush_get_option('client_email', FALSE);
