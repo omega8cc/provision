@@ -216,14 +216,20 @@ function _provision_hostmaster_copy_move_marker($old_root, $new_root) {
  * fails to find its site. Read from the alias file itself, never from this
  * process's cached context.
  *
- * Only when the panel is not where the alias points and is still on the old
- * root: a migrate killed after its deploy, or while it retired the old copy,
- * returns no result either, and there the alias already names the copy the
- * panel runs on.
+ * A migrate killed outright returns no result and runs no rollback, so the
+ * old copy decides, as in provision_migrate_failure_outcome(): while it is
+ * still on the old root, the source was not retired and the alias goes back
+ * there, whatever the new root holds (its deploy unpacks the panel's files
+ * before it imports anything). Once the old copy is gone and the new root
+ * holds the panel, the move went past its deploy: the panel stays there and
+ * the caller moves its record after it.
+ *
+ * @return string
+ *   'forward' when the panel stays on the new platform, else ''.
  */
-function _provision_hostmaster_alias_back($site_name, $old_platform) {
+function _provision_hostmaster_alias_back($site_name, $old_platform, $new_platform) {
   if (empty($site_name) || empty($old_platform)) {
-    return;
+    return '';
   }
   $want = rtrim((string) d($old_platform)->root, '/');
   $name = ltrim($site_name, '@');
@@ -231,15 +237,15 @@ function _provision_hostmaster_alias_back($site_name, $old_platform) {
   $have = _provision_alias_file_value($file, $name, 'root');
   $uri = _provision_alias_file_value($file, $name, 'uri');
   if ($want === '' || $have === $want || $uri === '') {
-    return;
-  }
-  if ($have !== '' && is_file($have . '/sites/' . $uri . '/settings.php')) {
-    drush_log(dt('@site stays on @have, where its copy is.', array('@site' => $site_name, '@have' => $have)), 'warning');
-    return;
+    return '';
   }
   if (!is_file($want . '/sites/' . $uri . '/settings.php')) {
-    drush_log(dt('@site has no copy on @have or on @want: its alias is left on @have.', array('@site' => $site_name, '@have' => $have, '@want' => $want)), 'error');
-    return;
+    $new = empty($new_platform) ? '' : rtrim((string) d($new_platform)->root, '/');
+    if ($have !== '' && $have === $new && is_file($have . '/sites/' . $uri . '/settings.php')) {
+      return 'forward';
+    }
+    drush_log(dt('@site has no copy on @want, and its alias names @have: it is left there.', array('@site' => $site_name, '@have' => $have, '@want' => $want)), 'error');
+    return '';
   }
   drush_log(dt('The failed migrate left @site on @have; saving it back on @platform (@want).', array('@site' => $site_name, '@have' => $have, '@platform' => $old_platform, '@want' => $want)), 'warning');
   drush_invoke_process('@none', 'provision-save', array($site_name), array('platform' => $old_platform, 'root' => NULL, 'uri' => NULL));
@@ -247,6 +253,7 @@ function _provision_hostmaster_alias_back($site_name, $old_platform) {
   if ($have !== $want) {
     drush_log(dt('@site could not be saved back on @want: its alias names @have.', array('@site' => $site_name, '@want' => $want, '@have' => $have)), 'error');
   }
+  return '';
 }
 
 /**
@@ -317,7 +324,10 @@ function drush_provision_hostmaster_migrate($site, $platform) {
     drush_provision_post_hostmaster_migrate($site, $platform);
   }
   elseif (!is_array($result) || !empty($result['error_status'])) {
-    _provision_hostmaster_alias_back(drush_get_option('site_name'), drush_get_option('old_platform'));
+    if (_provision_hostmaster_alias_back(drush_get_option('site_name'), drush_get_option('old_platform'), drush_get_option('new_platform')) === 'forward') {
+      drush_log(dt('The migrate of @site stopped after its old copy was retired: it stays on @platform, and its record follows it.', array('@site' => drush_get_option('site_name'), '@platform' => drush_get_option('new_platform'))), 'warning');
+      drush_provision_post_hostmaster_migrate($site, $platform);
+    }
   }
 
   if ($major_version_upgrade) {
