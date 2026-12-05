@@ -136,10 +136,43 @@ function _provision_drush_check_user() {
 /**
  * This will abort any process running drush if the load is critical.
  *
+ * Two kinds of process are never refused. provision-save only writes alias
+ * files, and a rollback puts a context back with it: refused, the rollback
+ * leaves the context on the platform it was moving to. And every process a
+ * started hostmaster-migrate runs: the guard would stop the panel's move
+ * halfway, at whichever step the load peaked. The hostmaster-migrate itself
+ * is checked where it starts, before anything moves; there it waits for the
+ * load to drop (up to PROVISION_PANEL_MOVE_WAIT seconds) instead of aborting
+ * at once, since the run that started it would only fail.
+ *
  * @see provision_load_critical()
  */
 function _provision_drush_check_load() {
+  $command = drush_get_command();
+  $name = isset($command['command']) ? $command['command'] : '';
+  if ($name === 'provision-save' || getenv('PROVISION_PANEL_MOVE') === '1') {
+    return;
+  }
   $load = sys_getloadavg();
+  if ($name === 'hostmaster-migrate') {
+    $waited = 0;
+    while (provision_load_critical($load) && $waited < PROVISION_PANEL_MOVE_WAIT) {
+      if ($waited === 0) {
+        drush_log(dt('load on system too heavy (@load): the panel move waits for it to drop, up to @max seconds', array('@load' => join(' ', $load), '@max' => PROVISION_PANEL_MOVE_WAIT)), 'warning');
+      }
+      sleep(15);
+      $waited += 15;
+      $load = sys_getloadavg();
+    }
+    if (!provision_load_critical($load)) {
+      if ($waited > 0) {
+        drush_log(dt('load dropped to @load after @sec seconds: the panel move starts', array('@load' => join(' ', $load), '@sec' => $waited)), 'notice');
+      }
+      // Inherited by every process this move starts.
+      putenv('PROVISION_PANEL_MOVE=1');
+      return;
+    }
+  }
   if (provision_load_critical($load)) {
     drush_set_error('PROVISION_OVERLOAD', dt("load on system too heavy (@load), aborting", array('@load' => join(" ", $load))));
     exit(1);
@@ -933,6 +966,10 @@ function provision_count_cpus() {
 
 define('CRITICAL_LOAD_MULTIPLIER', 5);
 define('CRITICAL_LOAD_THRESHOLD', 10);
+/**
+ * Seconds a hostmaster-migrate waits at its start for a critical load to drop.
+ */
+define('PROVISION_PANEL_MOVE_WAIT', 600);
 if (!defined('AEGIR_BACKUP_MODE_CTRL')) {
   // Scoped by uid: /tmp is shared and sticky, so an unscoped file written by
   // one Octopus account blocks (and silently mis-modes) every other account's
