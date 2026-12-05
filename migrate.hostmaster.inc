@@ -208,6 +208,48 @@ function _provision_hostmaster_copy_move_marker($old_root, $new_root) {
 }
 
 /**
+ * Put the panel's alias back on its old platform after a failed migrate.
+ *
+ * The migrate saves the panel with the new root before its deploy, and its
+ * rollback saves it back. Should that save not come through, the alias names
+ * a root the panel does not run on, and every later command for the panel
+ * fails to find its site. Read from the alias file itself, never from this
+ * process's cached context.
+ */
+function _provision_hostmaster_alias_back($site_name, $old_platform) {
+  if (empty($site_name) || empty($old_platform)) {
+    return;
+  }
+  $want = rtrim((string) d($old_platform)->root, '/');
+  $file = drush_server_home() . '/.drush/' . ltrim($site_name, '@') . '.alias.drushrc.php';
+  $have = _provision_alias_file_root($file, ltrim($site_name, '@'));
+  if ($want === '' || $have === $want) {
+    return;
+  }
+  drush_log(dt('The failed migrate left @site on @have; saving it back on @platform (@want).', array('@site' => $site_name, '@have' => $have, '@platform' => $old_platform, '@want' => $want)), 'warning');
+  drush_invoke_process('@none', 'provision-save', array($site_name), array('platform' => $old_platform, 'root' => NULL, 'uri' => NULL));
+  $have = _provision_alias_file_root($file, ltrim($site_name, '@'));
+  if ($have !== $want) {
+    drush_log(dt('@site could not be saved back on @want: its alias names @have.', array('@site' => $site_name, '@want' => $want, '@have' => $have)), 'error');
+  }
+}
+
+/**
+ * The root a drushrc alias file names for $name, or '' when it names none.
+ */
+function _provision_alias_file_root($file, $name) {
+  if (!is_readable($file)) {
+    return '';
+  }
+  $aliases = array();
+  include $file;
+  if (isset($aliases[$name]['root']) && is_string($aliases[$name]['root'])) {
+    return rtrim($aliases[$name]['root'], '/');
+  }
+  return '';
+}
+
+/**
  * Prepare the hostmaster site for migration
  */
 function drush_provision_pre_hostmaster_migrate($site, $platform) {
@@ -256,6 +298,9 @@ function drush_provision_hostmaster_migrate($site, $platform) {
     && provision_migrate_result_kept_on_target($result, drush_get_option('new_platform'))) {
     drush_log(dt('The migrate of @site failed after its old copy was retired: it stays on @platform, and its record follows it.', array('@site' => drush_get_option('site_name'), '@platform' => drush_get_option('new_platform'))), 'warning');
     drush_provision_post_hostmaster_migrate($site, $platform);
+  }
+  elseif (!is_array($result) || !empty($result['error_status'])) {
+    _provision_hostmaster_alias_back(drush_get_option('site_name'), drush_get_option('old_platform'));
   }
 
   if ($major_version_upgrade) {

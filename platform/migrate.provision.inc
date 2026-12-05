@@ -538,7 +538,10 @@ function drush_provision_drupal_provision_migrate_rollback($platform, $new_name 
     && !is_null(d($platform)->name) && (d($platform)->name == d()->platform->name)) {
     _provision_drupal_maintain_aliases();
   }
-  drush_invoke_process('@none', 'provision-save', array(d()->name), array('platform' => drush_get_option('old_platform'), 'root' => NULL, 'uri' => NULL));
+  $restored = drush_invoke_process('@none', 'provision-save', array(d()->name), array('platform' => drush_get_option('old_platform'), 'root' => NULL, 'uri' => NULL));
+  if (!is_array($restored) || !empty($restored['error_status'])) {
+    drush_log(dt('The rollback could not put @name back on @platform: its alias still names the root this migrate was moving it to.', array('@name' => d()->name, '@platform' => drush_get_option('old_platform'))), 'error');
+  }
   // Under the same name the deploy's alias conversion (Drupal 10+) pointed the
   // site's yml alias at the target platform; convert again, so it follows the
   // drushrc alias the save above put back.
