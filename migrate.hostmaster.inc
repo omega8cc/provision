@@ -215,36 +215,53 @@ function _provision_hostmaster_copy_move_marker($old_root, $new_root) {
  * a root the panel does not run on, and every later command for the panel
  * fails to find its site. Read from the alias file itself, never from this
  * process's cached context.
+ *
+ * Only when the panel is not where the alias points and is still on the old
+ * root: a migrate killed after its deploy, or while it retired the old copy,
+ * returns no result either, and there the alias already names the copy the
+ * panel runs on.
  */
 function _provision_hostmaster_alias_back($site_name, $old_platform) {
   if (empty($site_name) || empty($old_platform)) {
     return;
   }
   $want = rtrim((string) d($old_platform)->root, '/');
-  $file = drush_server_home() . '/.drush/' . ltrim($site_name, '@') . '.alias.drushrc.php';
-  $have = _provision_alias_file_root($file, ltrim($site_name, '@'));
-  if ($want === '' || $have === $want) {
+  $name = ltrim($site_name, '@');
+  $file = drush_server_home() . '/.drush/' . $name . '.alias.drushrc.php';
+  $have = _provision_alias_file_value($file, $name, 'root');
+  $uri = _provision_alias_file_value($file, $name, 'uri');
+  if ($want === '' || $have === $want || $uri === '') {
+    return;
+  }
+  if ($have !== '' && is_file($have . '/sites/' . $uri . '/settings.php')) {
+    drush_log(dt('@site stays on @have, where its copy is.', array('@site' => $site_name, '@have' => $have)), 'warning');
+    return;
+  }
+  if (!is_file($want . '/sites/' . $uri . '/settings.php')) {
+    drush_log(dt('@site has no copy on @have or on @want: its alias is left on @have.', array('@site' => $site_name, '@have' => $have, '@want' => $want)), 'error');
     return;
   }
   drush_log(dt('The failed migrate left @site on @have; saving it back on @platform (@want).', array('@site' => $site_name, '@have' => $have, '@platform' => $old_platform, '@want' => $want)), 'warning');
   drush_invoke_process('@none', 'provision-save', array($site_name), array('platform' => $old_platform, 'root' => NULL, 'uri' => NULL));
-  $have = _provision_alias_file_root($file, ltrim($site_name, '@'));
+  $have = _provision_alias_file_value($file, $name, 'root');
   if ($have !== $want) {
     drush_log(dt('@site could not be saved back on @want: its alias names @have.', array('@site' => $site_name, '@want' => $want, '@have' => $have)), 'error');
   }
 }
 
 /**
- * The root a drushrc alias file names for $name, or '' when it names none.
+ * A value a drushrc alias file gives $name, or '' when it gives none.
+ *
+ * A root comes back with no trailing slash.
  */
-function _provision_alias_file_root($file, $name) {
+function _provision_alias_file_value($file, $name, $key) {
   if (!is_readable($file)) {
     return '';
   }
   $aliases = array();
   include $file;
-  if (isset($aliases[$name]['root']) && is_string($aliases[$name]['root'])) {
-    return rtrim($aliases[$name]['root'], '/');
+  if (isset($aliases[$name][$key]) && is_string($aliases[$name][$key])) {
+    return ($key === 'root') ? rtrim($aliases[$name][$key], '/') : $aliases[$name][$key];
   }
   return '';
 }
