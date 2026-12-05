@@ -2866,10 +2866,14 @@ port=%s
         // captured output, so the match is anchored per line: a warning ahead
         // of the banner can neither hide it nor pass as a version.
         $rows_opt = ' --rows=-1';
+        $md_major = 0;
         if (drush_shell_exec($mydumper_path . ' --version')) {
           $md_banner = implode("\n", drush_shell_exec_output());
           // The same test as the nightly dump's (mysql_backup.sh): 'v' required.
-          if (preg_match('/^mydumper v([0-9]+)\./m', $md_banner, $md_m) && intval($md_m[1]) >= 1) {
+          if (preg_match('/^mydumper v([0-9]+)\./m', $md_banner, $md_m)) {
+            $md_major = intval($md_m[1]);
+          }
+          if ($md_major >= 1) {
             $rows_opt = '';
           }
         }
@@ -2887,7 +2891,7 @@ port=%s
         // captured here whether to cancel, and a pause as it takes the global
         // read lock keeps every write on the server waiting. A Ctrl-C at the
         // terminal of a backup run by hand then never reaches it.
-        $command = 'setsid -w ' . $mydumper_path
+        $command_head = 'setsid -w ' . $mydumper_path
           . $lockwait_opt
           . ' --database=' . escapeshellarg($db_name)
           . ' --host=' . escapeshellarg($oct_db_host)
@@ -2898,24 +2902,42 @@ port=%s
           . $rows_opt . $this->mydumper_objects_option($mydumper_path) . $locks_opt
           . $this->db_tls_tool_option($mydumper_path, $oct_db_host)
           . ' --build-empty-files --threads=' . escapeshellarg($threads)
-          . ' --long-query-guard=900 --clear' . $trx_opt . ' --verbose=3 < /dev/null';
-        if (provision_file()->exists($myquick_creds_log)->status()) {
-          drush_log(dt("MyQuick generate_dump mysql.php Cmd @var", array('@var' => $this->masked_command($command, $oct_db_pass))), 'info');
-        }
-        $dump_exit = NULL;
-        $success = provision_shell_exec_secret($command, array($oct_db_pass), NULL, $dump_exit);
-        $dump_lines = drush_shell_exec_output();
-        // A run whose only counted error is mydumper's own retried table
-        // flush exits 1 with a whole dump, and one stopped by SIGTERM exits 0
-        // with a partial one: see mydumper_run_ok(). A simulated run has no
-        // exit status and stands as it is.
-        if (!is_null($dump_exit)) {
-          $whole = $this->mydumper_run_ok($dump_exit, $dump_lines);
-          if ($whole && !$success) {
-            drush_log(dt('mydumper retried its table flush behind a long query and exited 1; the dump of @db is whole.', array('@db' => $db_name)), 'notice');
+          . ' --long-query-guard=900 --clear' . $trx_opt . ' --verbose=3';
+        // A run stopped at the global read lock (a long query elsewhere held
+        // it past mydumper's 60 s wait) runs once more under locks on this
+        // database's own tables: see mydumper_lock_all_option(). --clear
+        // empties what the first run left.
+        $lock_all_opt = '';
+        $runs = 0;
+        do {
+          $runs++;
+          $again = FALSE;
+          $command = $command_head . $lock_all_opt . ' < /dev/null';
+          if (provision_file()->exists($myquick_creds_log)->status()) {
+            drush_log(dt("MyQuick generate_dump mysql.php Cmd @var", array('@var' => $this->masked_command($command, $oct_db_pass))), 'info');
           }
-          $success = $whole;
-        }
+          $dump_exit = NULL;
+          $success = provision_shell_exec_secret($command, array($oct_db_pass), NULL, $dump_exit);
+          $dump_lines = drush_shell_exec_output();
+          // A run whose only counted error is mydumper's own retried table
+          // flush exits 1 with a whole dump, and one stopped by SIGTERM exits
+          // 0 with a partial one: see mydumper_run_ok(). A simulated run has
+          // no exit status and stands as it is.
+          if (!is_null($dump_exit)) {
+            $whole = $this->mydumper_run_ok($dump_exit, $dump_lines);
+            if ($whole && !$success) {
+              drush_log(dt('mydumper retried its table flush behind a long query and exited 1; the dump of @db is whole.', array('@db' => $db_name)), 'notice');
+            }
+            $success = $whole;
+            if (!$success && $runs === 1 && $this->mydumper_global_lock_failed($dump_lines)) {
+              $lock_all_opt = $this->mydumper_lock_all_option($mydumper_path, $md_major);
+              if ($lock_all_opt !== '') {
+                drush_log(dt('mydumper could not take the global read lock behind a long query; the dump of @db runs again under locks on its own tables.', array('@db' => $db_name)), 'notice');
+                $again = TRUE;
+              }
+            }
+          }
+        } while ($again);
 
         if ((!$success || !is_file($oct_db_dirx . '/metadata')) && !drush_get_option('force', FALSE)) {
           // Never interpolate $command into messages: it carries --password.
