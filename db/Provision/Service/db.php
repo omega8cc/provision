@@ -679,6 +679,62 @@ class Provision_Service_db extends Provision_Service {
   }
 
   /**
+   * Whether a fast dump stopped because it could not take the global read
+   * lock.
+   *
+   * mydumper's monitor kills a FLUSH TABLES WITH READ LOCK that still waits
+   * --ftwrl-max-wait-time (60 s) after it first saw a flush, and the run then
+   * stops with "Couldn't acquire global lock" (ERROR 1317). A query running
+   * long anywhere on a busy server holds the flush that long; the retry of
+   * the flush ahead of it does not cover the read lock itself.
+   *
+   * @param array $lines
+   *   The run's output.
+   *
+   * @return bool
+   *   TRUE when a CRITICAL line says so. PHP 5.6-safe.
+   */
+  function mydumper_global_lock_failed($lines) {
+    foreach ((array) $lines as $line) {
+      if (preg_match("/^\\s*\\*\\* \\(mydumper:[0-9]+\\): CRITICAL \\*\\*: (?:[0-9:.]+: )?Couldn't acquire global lock/", $line)) {
+        return TRUE;
+      }
+    }
+    return FALSE;
+  }
+
+  /**
+   * The option that dumps one database under table locks of its own, or ''.
+   *
+   * For the one run again after mydumper_global_lock_failed(): LOCK_ALL
+   * syncs mydumper's threads with LOCK TABLES ... READ on the dumped
+   * database's own tables in place of the global read lock, so a long query
+   * elsewhere on the server no longer holds it, and a long read on those
+   * tables neither. Waiting longer for the global read lock is no fix: a
+   * pending flush stalls every new query on the tables it waits for. The
+   * 1.x line releases those table locks once every thread holds its
+   * snapshot (with only transactional tables); 0.19.3 keeps them to the
+   * end of the dump, every write to the site waiting, so it gets ''. A
+   * build whose --help, read whatever it exits with, lacks the option gets
+   * '' too. PHP 5.6-safe.
+   *
+   * @param string $mydumper_path
+   *   The mydumper binary.
+   * @param int $major
+   *   Its major version, as its --version banner gives it (0 unread).
+   */
+  function mydumper_lock_all_option($mydumper_path, $major) {
+    if (intval($major) < 1) {
+      return '';
+    }
+    drush_shell_exec($mydumper_path . ' --help');
+    if (!preg_match('/^\s+--sync-thread-lock-mode(\s|=|$)/m', implode("\n", drush_shell_exec_output()))) {
+      return '';
+    }
+    return ' --sync-thread-lock-mode=LOCK_ALL';
+  }
+
+  /**
    * The options that hand a fast import's views, triggers, routines and
    * events to the site's own database user.
    *
