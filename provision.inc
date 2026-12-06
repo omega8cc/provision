@@ -8751,3 +8751,42 @@ function provision_db_tls_pdo_key() {
 function provision_db_tls_php_ok() {
   return PHP_VERSION_ID >= 70200 && provision_db_tls_pdo_key() !== FALSE;
 }
+
+/**
+ * Write a site's settings file again at its Enable when it names another CA.
+ *
+ * The CA of a checked database link (provision_db_tls_ca()) reaches
+ * settings.php at a Verify, and a disabled site takes none: one disabled
+ * while its account armed or dropped that link kept the file it had, and an
+ * Enable writes no settings file. The file is written again only when the CA
+ * it names is not the one its link now gets, and only with the site's
+ * database settings loaded; otherwise it is left as it is. PHP 5.6-safe.
+ *
+ * @param string $writer
+ *   The settings writer of the site's CMS.
+ */
+function provision_db_tls_settings_follow($writer) {
+  if (d()->type !== 'site' || !function_exists($writer)) {
+    return;
+  }
+  $text = @file_get_contents(d()->site_path . '/settings.php');
+  if (!is_string($text) || $text === '') {
+    return;
+  }
+  $named = '';
+  if (preg_match('#/data/conf/[a-z0-9._-]+_db_tls_ca\.pem#', $text, $m)) {
+    $named = $m[0];
+  }
+  $host = urldecode((string) drush_get_option('db_host', '', 'site'));
+  if ((string) provision_db_tls_ca($host) === $named) {
+    return;
+  }
+  if ($host === '' || !drush_get_option('db_name', '', 'site')
+    || !drush_get_option('db_passwd', '', 'site')) {
+    drush_log(dt('The settings file of @site does not name the CA its database link now gets, and its database settings are not loaded: Verify the site.', array('@site' => d()->uri)), 'warning');
+    return;
+  }
+  call_user_func($writer);
+  provision_drupal_push_site();
+  drush_log(dt('Wrote the settings file of @site again: the CA its database link is checked against changed while it was disabled.', array('@site' => d()->uri)), 'ok');
+}
