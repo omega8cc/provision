@@ -153,7 +153,6 @@ server {
   http2 on;
 <?php endif; ?>
   server_name  <?php print $redirect_name; ?>;
-  ssl_dhparam /etc/ssl/private/nginx-wild-ssl.dhp;
   ssl_certificate_key <?php print $ssl_cert_key; ?>;
 <?php if (!empty($ssl_chain_cert)) : ?>
   ssl_certificate     <?php print $ssl_chain_cert; ?>;
@@ -268,7 +267,6 @@ server {
       }
     } ?>;
   root  <?php print $site_public; ?>;
-  ssl_dhparam /etc/ssl/private/nginx-wild-ssl.dhp;
   ssl_certificate_key <?php print $ssl_cert_key; ?>;
 <?php if (!empty($ssl_chain_cert)) : ?>
   ssl_certificate     <?php print $ssl_chain_cert; ?>;

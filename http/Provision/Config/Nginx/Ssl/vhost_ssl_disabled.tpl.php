@@ -40,7 +40,6 @@ server {
   root  /var/www/nginx-default;
   index  index.html index.htm;
   ### Do not reveal Aegir front-end URL here.
-  ssl_dhparam /etc/ssl/private/nginx-wild-ssl.dhp;
   ssl_certificate_key <?php print $ssl_cert_key; ?>;
 <?php if (!empty($ssl_chain_cert)) : ?>
   ssl_certificate     <?php print $ssl_chain_cert; ?>;
