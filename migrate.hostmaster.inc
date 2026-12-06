@@ -218,11 +218,24 @@ function _provision_hostmaster_copy_move_marker($old_root, $new_root) {
  *
  * A migrate killed outright returns no result and runs no rollback, so the
  * old copy decides, as in provision_migrate_failure_outcome(): while it is
- * still on the old root, the source was not retired and the alias goes back
- * there, whatever the new root holds (its deploy unpacks the panel's files
- * before it imports anything). Once the old copy is gone and the new root
- * holds the panel, the move went past its deploy: the panel stays there and
- * the caller moves its record after it.
+ * whole, the source was not retired and the alias goes back there, whatever
+ * the new root holds (its deploy unpacks the panel's files before it imports
+ * anything, and its verify serves the new copy before the old one is
+ * retired). A Verify of the panel then writes its vhost and settings.php for
+ * the old root again: the migrate took the old copy offline and its deploy
+ * may already serve the new root. It runs as well when the alias still names
+ * the old root, which a migrate killed before it saved the new one leaves,
+ * or a rollback killed before it brought the old copy back online. Once the
+ * old copy is gone and the new root
+ * holds a whole copy on a database of its own, the move went past its
+ * deploy: the panel stays there and the caller moves its record after it.
+ *
+ * A copy is whole with its settings.php, its drushrc.php and the database
+ * that names: the migrate's db post hook drops the old database before its
+ * drupal post hook removes the old directory, drushrc.php before
+ * settings.php. When the database server does not answer, the old copy
+ * counts as whole: nothing on disk tells a move killed before the drop from
+ * one killed after it, and the panel's record still names the old platform.
  *
  * @return string
  *   'forward' when the panel stays on the new platform, else ''.
@@ -236,24 +249,97 @@ function _provision_hostmaster_alias_back($site_name, $old_platform, $new_platfo
   $file = drush_server_home() . '/.drush/' . $name . '.alias.drushrc.php';
   $have = _provision_alias_file_value($file, $name, 'root');
   $uri = _provision_alias_file_value($file, $name, 'uri');
-  if ($want === '' || $have === $want || $uri === '') {
+  if ($want === '' || $uri === '') {
     return '';
   }
-  if (!is_file($want . '/sites/' . $uri . '/settings.php')) {
+  $db_server = _provision_alias_file_value($file, $name, 'db_server');
+  $old_db = '';
+  $old = _provision_hostmaster_copy_state($want, $uri, $db_server, $old_db);
+  if ($have === $want) {
+    if ($old === 'no') {
+      drush_log(dt('The alias of @site names @want, which holds no whole copy of it: it is left there.', array('@site' => $site_name, '@want' => $want)), 'error');
+      return '';
+    }
+  }
+  elseif ($old === 'no') {
     $new = empty($new_platform) ? '' : rtrim((string) d($new_platform)->root, '/');
-    if ($have !== '' && $have === $new && is_file($have . '/sites/' . $uri . '/settings.php')) {
+    $new_db = '';
+    if ($have !== '' && $have === $new
+      && _provision_hostmaster_copy_state($have, $uri, $db_server, $new_db) === 'yes'
+      && $new_db !== $old_db) {
       return 'forward';
     }
-    drush_log(dt('@site has no copy on @want, and its alias names @have: it is left there.', array('@site' => $site_name, '@have' => $have, '@want' => $want)), 'error');
+    drush_log(dt('@site has no whole copy on @want, and none on a database of its own where its alias names @have: it is left there.', array('@site' => $site_name, '@have' => $have, '@want' => $want)), 'error');
     return '';
   }
-  drush_log(dt('The failed migrate left @site on @have; saving it back on @platform (@want).', array('@site' => $site_name, '@have' => $have, '@platform' => $old_platform, '@want' => $want)), 'warning');
-  drush_invoke_process('@none', 'provision-save', array($site_name), array('platform' => $old_platform, 'root' => NULL, 'uri' => NULL));
-  $have = _provision_alias_file_value($file, $name, 'root');
-  if ($have !== $want) {
-    drush_log(dt('@site could not be saved back on @want: its alias names @have.', array('@site' => $site_name, '@want' => $want, '@have' => $have)), 'error');
+  else {
+    drush_log(dt('The failed migrate left @site on @have; saving it back on @platform (@want).', array('@site' => $site_name, '@have' => $have, '@platform' => $old_platform, '@want' => $want)), 'warning');
+    drush_invoke_process('@none', 'provision-save', array($site_name), array('platform' => $old_platform, 'root' => NULL, 'uri' => NULL));
+    $have = _provision_alias_file_value($file, $name, 'root');
+    if ($have !== $want) {
+      drush_log(dt('@site could not be saved back on @want: its alias names @have.', array('@site' => $site_name, '@want' => $want, '@have' => $have)), 'error');
+      return '';
+    }
+  }
+  $verify = provision_backend_invoke($site_name, 'provision-verify');
+  if (!is_array($verify) || !empty($verify['error_status'])) {
+    drush_log(dt('The Verify of @site on @want failed: its vhost and settings.php may still be those the migrate left.', array('@site' => $site_name, '@want' => $want)), 'error');
   }
   return '';
+}
+
+/**
+ * Whether $root holds a whole copy of the panel.
+ *
+ * 'yes' with its settings.php, its drushrc.php and the database that names
+ * on the panel's database server; 'no' when one of them is missing; 'unknown'
+ * when the server does not answer. $db_name is set to the database named.
+ */
+function _provision_hostmaster_copy_state($root, $uri, $db_server, &$db_name) {
+  $db_name = '';
+  $site_path = $root . '/sites/' . $uri;
+  if (!is_file($site_path . '/settings.php') || !is_readable($site_path . '/drushrc.php')) {
+    return 'no';
+  }
+  $options = array();
+  include $site_path . '/drushrc.php';
+  if (isset($options['db_name']) && is_string($options['db_name'])) {
+    $db_name = $options['db_name'];
+  }
+  if ($db_name === '') {
+    return 'no';
+  }
+  $server = ($db_server === '') ? '@server_master' : $db_server;
+  $state = _provision_hostmaster_db_state(d($server)->service('db'), $db_name);
+  if ($state !== 'yes') {
+    drush_log(dt('@path names database @db, which @server answers is @state.', array('@path' => $site_path, '@db' => $db_name, '@server' => $server, '@state' => ($state === 'no') ? 'not there' : 'unknown')), 'warning');
+  }
+  return $state;
+}
+
+/**
+ * 'yes', 'no' or 'unknown': whether database $name exists on a server.
+ *
+ * database_exists() answers FALSE as well when the server refuses the
+ * connection; the server's own schema tells that apart. Through the
+ * database broker its own answer does.
+ */
+function _provision_hostmaster_db_state($service, $name) {
+  if (method_exists($service, 'broker_mode') && $service->broker_mode()) {
+    $lines = $service->broker_call('exists', array('--', $name));
+    if (!is_array($lines) || empty($lines)) {
+      return 'unknown';
+    }
+    $last = $lines[count($lines) - 1];
+    if ($last === 'OK exists ' . $name . ' yes') {
+      return 'yes';
+    }
+    return ($last === 'OK exists ' . $name . ' no') ? 'no' : 'unknown';
+  }
+  if ($service->database_exists($name)) {
+    return 'yes';
+  }
+  return $service->database_exists('information_schema') ? 'no' : 'unknown';
 }
 
 /**
@@ -327,6 +413,13 @@ function drush_provision_hostmaster_migrate($site, $platform) {
     if (_provision_hostmaster_alias_back(drush_get_option('site_name'), drush_get_option('old_platform'), drush_get_option('new_platform')) === 'forward') {
       drush_log(dt('The migrate of @site stopped after its old copy was retired: it stays on @platform, and its record follows it.', array('@site' => drush_get_option('site_name'), '@platform' => drush_get_option('new_platform'))), 'warning');
       drush_provision_post_hostmaster_migrate($site, $platform);
+    }
+    // A migrate killed outright returns no result and raises no error here:
+    // without one, Drush would run the post hook as after a success, which
+    // records the panel on the platform its alias names now, and the command
+    // would end as one.
+    if (!drush_get_error()) {
+      drush_set_error('PROVISION_HOSTMASTER_MIGRATE_FAILED', dt('The migrate of @site did not complete.', array('@site' => drush_get_option('site_name'))));
     }
   }
 
