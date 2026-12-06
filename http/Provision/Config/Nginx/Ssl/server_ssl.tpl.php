@@ -41,7 +41,6 @@ server {
   http2 on;
 <?php endif; ?>
   server_name  _;
-  ssl_dhparam          /etc/ssl/private/nginx-wild-ssl.dhp;
   ssl_certificate      /etc/ssl/private/nginx-wild-ssl.crt;
   ssl_certificate_key  /etc/ssl/private/nginx-wild-ssl.key;
 <?php if ($nginx_has_ktls): ?>

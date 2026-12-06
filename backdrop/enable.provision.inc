@@ -28,5 +28,8 @@ function drush_provision_backdrop_post_provision_enable() {
   }
   if (d()->type == 'site') {
     d()->write_alias();
+    if (function_exists('provision_db_tls_settings_follow')) {
+      provision_db_tls_settings_follow('_provision_backdrop_create_settings_file');
+    }
   }
 }
