@@ -145,12 +145,22 @@ function _provision_drush_check_user() {
  * load to drop (up to PROVISION_PANEL_MOVE_WAIT seconds) instead of aborting
  * at once, since the run that started it would only fail.
  *
+ * The move ends by starting the queue (hosting-resume, hosting-setup,
+ * hosting-dispatch). The runners the dispatch forks are not the move: it
+ * drops the mark before it forks them, so they and the tasks they run are
+ * checked as always.
+ *
  * @see provision_load_critical()
  */
 function _provision_drush_check_load() {
   $command = drush_get_command();
   $name = isset($command['command']) ? $command['command'] : '';
-  if ($name === 'provision-save' || getenv('PROVISION_PANEL_MOVE') === '1') {
+  $moving = (getenv('PROVISION_PANEL_MOVE') === '1');
+  if ($moving && ($name === 'hosting-dispatch' || $name === 'hosting-queued')) {
+    putenv('PROVISION_PANEL_MOVE');
+    return;
+  }
+  if ($name === 'provision-save' || $moving) {
     return;
   }
   $load = sys_getloadavg();
