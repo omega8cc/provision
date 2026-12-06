@@ -35,5 +35,9 @@ function drush_provision_drupal_post_provision_enable() {
   }
   if (d()->type == 'site') {
     d()->write_alias();
+    // Drupal 6's settings file carries no CA.
+    if (drush_drupal_major_version() >= 7 && function_exists('provision_db_tls_settings_follow')) {
+      provision_db_tls_settings_follow('_provision_drupal_create_settings_file');
+    }
   }
 }

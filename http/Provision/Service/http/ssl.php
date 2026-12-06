@@ -134,19 +134,10 @@ class Provision_Service_http_ssl extends Provision_Service_http_public {
       )), 0700);
 
     if (provision_file()->exists($path)->status()) {
-      drush_log(dt('generating 2048 bit RSA key in %path/', array('%path' => $path)), 'info');
-      /*
-       * according to RSA security and most sites I could read, 1024
-       * was recommended until 2010-2015 and 2048 is now the
-       * recommended length for more sensitive data. we are therefore
-       * taking the safest route.
-       *
-       * http://www.javamex.com/tutorials/cryptography/rsa_key_length.shtml
-       * http://www.vocal.com/cryptography/rsa-key-size-selection/
-       * https://en.wikipedia.org/wiki/Key_size#Key_size_and_encryption_system
-       * http://www.redkestrel.co.uk/Articles/CSR.html
-       */
-      drush_shell_exec('openssl genrsa -out %s/openssl.key 2048', $path)
+      drush_log(dt('generating ECDSA P-384 key in %path/', array('%path' => $path)), 'info');
+      // The same key type as the Let's Encrypt certificates that replace
+      // this placeholder.
+      drush_shell_exec('openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out %s/openssl.key', $path)
         || drush_set_error('SSL_KEY_GEN_FAIL', dt('failed to generate SSL key in %path', array('%path' => $path . '/openssl.key')));
 
       // Generate the CSR to make the key certifiable by third parties
@@ -156,9 +147,8 @@ class Provision_Service_http_ssl extends Provision_Service_http_public {
         || drush_log(dt('failed to generate signing request for certificate in %path', array('%path' => $path . '/openssl.csr')));
 
       // sign the certificate with itself, generating a self-signed
-      // certificate. this will make a SHA1 certificate by default in
-      // current OpenSSL.
-      drush_shell_exec("openssl x509 -req -days 365 -in %s/openssl.csr -signkey %s/openssl.key  -out %s/openssl.crt", $path, $path, $path)
+      // certificate.
+      drush_shell_exec("openssl x509 -req -sha384 -days 365 -in %s/openssl.csr -signkey %s/openssl.key  -out %s/openssl.crt", $path, $path, $path)
         || drush_set_error('SSL_CERT_GEN_FAIL', dt('failed to generate self-signed certificate in %path', array('%path' => $path . '/openssl.crt')));
     }
   }
