@@ -563,7 +563,7 @@ location ^~ /cdn/farfuture/ {
   gzip_http_version 1.1;
   if_modified_since exact;
   set $nocache_details "Skip";
-  location ~* ^/cdn/farfuture/[^/]+/[^/]+/(?:CHANGELOG\.txt$|(?:.*/)?\.|sites/[^/]+/(?:files/)?private/|sites/.*/files/(?:backup_migrate/|config_|civicrm/(?:ConfigAndLog|custom|upload|templates_c))|(?:.*/)?vendor/composer/|(?:.*/)?composer\.(?:json|lock)$|(?:.*/)?(?:package(?:-lock)?\.json|yarn\.lock)$|(?:.*/)?(?:modules|themes|libraries)/.*\.(?:txt|md)$|.*\.(?:php|engine|config|inc|ini|info|install|make|module|profile|test|po|sh|[a-z]*sql|theme|twig|tpl|xtmpl|yml)(?:~|\.sw[op]|\.bak|\.orig|\.save)?$) {
+  location ~* ^/cdn/farfuture/[^/]+/[^/]+/(?:CHANGELOG\.txt$|(?:.*/)?\.|sites/[^/]+/(?:files/)?private/|sites/.*/files/(?:backup_migrate/|config_|civicrm/(?:ConfigAndLog|custom|upload|templates_c))|(?:.*/)?vendor/composer/|(?:.*/)?composer\.(?:json|lock)$|(?:.*/)?(?:package(?:-lock)?\.json|yarn\.lock)$|(?:.*/)?(?:modules|themes|libraries)/.*\.(?:txt|md)$|.*\.(?:php|engine|config|inc|ini|info|install|make|module|profile|test|po|sh|[a-z]*sql|theme|twig|tpl|xtmpl|yml)(?:~|\.sw[op]|\.bak|\.orig|\.save)?$|.*\.[a-z]*sql(?:\.tar)?\.(?:gz|bz2|xz|zst|lz4|zip|7z|tar|tgz)$) {
     return 404;
   }
   location ~* ^/cdn/farfuture/.+\.(?:css|js|jpe?g|gif|png|ico|webp|avif|bmp|svg|swf|pdf|docx?|xlsx?|pptx?|tiff?|txt|rtf|class|otf|ttf|woff2?|eot|less)$ {
@@ -1020,12 +1020,17 @@ location ~ ^/\.(?!well-known/)|^(?:(?!/[^/]*autocomplete).)+/\. {
 ### .htaccess does, ahead of the locations that serve files. Private files
 ### under system/files/ still go to Drupal, which checks access itself.
 ###
+### A database dump compressed or archived after its .sql name gets the
+### answer a plain .sql gets: modules write such exports under files/, and
+### the static locations below would serve them. Other .gz and .zip files
+### are still served.
+###
 ### Regex locations next to each other with the same body are one location
 ### whose pattern is each one's pattern in (?:...), joined by '|': nginx
 ### tries them in file order and one location context costs about 6 KB in
 ### every server block. None of the bodies joined this way reads $1.
 ###
-location ~* (?:(\.(?:git.*|htaccess|engine|config|inc|ini|info|install|make|module|profile|test|po|sh|.*sql|theme|twig|tpl(\.php)?|xtmpl|yml)(~|\.sw[op]|\.bak|\.orig|\.save)?$|^(\..*|Entries.*|Repository|Root|Tag|Template|composer\.(json|lock))$|^#.*#$|\.php(~|\.sw[op]|\.bak|\.orig|\.save))$)|(?:^(?!(?:/[^/]+)?/system/files/).*composer\.(json|lock)$) {
+location ~* (?:(\.(?:git.*|htaccess|engine|config|inc|ini|info|install|make|module|profile|test|po|sh|.*sql|theme|twig|tpl(\.php)?|xtmpl|yml)(~|\.sw[op]|\.bak|\.orig|\.save)?$|^(\..*|Entries.*|Repository|Root|Tag|Template|composer\.(json|lock))$|^#.*#$|\.php(~|\.sw[op]|\.bak|\.orig|\.save))$)|(?:\.[a-z]*sql(?:\.tar)?\.(?:gz|bz2|xz|zst|lz4|zip|7z|tar|tgz)$)|(?:^(?!(?:/[^/]+)?/system/files/).*composer\.(json|lock)$) {
   access_log off;
   log_not_found off;
   return 404;
