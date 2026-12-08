@@ -349,7 +349,7 @@ if (strpos($txp_zones_body, 'map $boa_fleet_uaid $boa_fleet_block {') !== FALSE)
 
   ### Deny listed requests for security reasons (verbatim from the shared
   ### include: backups, dumps, editor swap files, VCS metadata, composer files).
-  location ~* (\.(?:git.*|htaccess|engine|config|inc|ini|info|install|make|module|profile|test|po|sh|.*sql|theme|twig|tpl(\.php)?|xtmpl|yml)(~|\.sw[op]|\.bak|\.orig|\.save)?$|^(\..*|Entries.*|Repository|Root|Tag|Template|composer\.(json|lock))$|^#.*#$|\.php(~|\.sw[op]|\.bak|\.orig\.save)|\.[a-z]*sql(?:\.tar)?\.(?:gz|bz2|xz|zst|lz4|zip|7z|tar|tgz))$ {
+  location ~* (\.(?:git.*|htaccess|engine|config|inc|ini|info|install|make|module|profile|test|po|sh|.*sql|theme|twig|tpl(\.php)?|xtmpl|yml)(~|\.sw[op]|\.bak|\.orig|\.save)?$|^(\..*|Entries.*|Repository|Root|Tag|Template|composer\.(json|lock))$|^#.*#$|\.php(~|\.sw[op]|\.bak|\.orig|\.save)|\.[a-z]*sql(?:\.tar)?\.(?:gz|bz2|xz|zst|lz4|zip|7z|tar|tgz))$ {
     access_log off;
     log_not_found off;
     return 404;
