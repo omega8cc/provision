@@ -99,8 +99,8 @@ function drush_provision_backdrop_provision_delete() {
     // Re-set the ROOT PATH for Drush.
     drush_set_context('DRUSH_SELECTED_DRUPAL_ROOT', d()->root);
 
-    if (!drush_get_option('force', FALSE) && drush_bootstrap(DRUSH_BOOTSTRAP_DRUPAL_ROOT) && provision_drupal_find_sites()) {
-      drush_set_error(dt('Existing sites were found on this platform. These sites will need to be deleted before this platform can be deleted.'));
+    if (!drush_get_option('force', FALSE) && drush_bootstrap(DRUSH_BOOTSTRAP_DRUPAL_ROOT) && ($local_delete_sites = provision_drupal_find_sites())) {
+      _provision_platform_delete_sites_error($local_delete_sites);
     }
     else {
       drush_invoke_process('@none', 'provision-save', array(d()->name), array('delete' => TRUE));
