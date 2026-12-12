@@ -4028,8 +4028,9 @@ function _provision_platform_delete_sites() {
  * Refuse a platform Delete, naming the site folders that stand in its way.
  *
  * A site folder whose record is gone from the control panel is invisible
- * there, so the names are what lets the owner act: a Verify of the platform
- * brings such a site back into the panel, where its Delete task removes it.
+ * there, so the names are what tells which folder holds the platform: a copy
+ * an interrupted clone or migrate left behind, or a site whose record alone
+ * was removed, stays on the server until it is removed there.
  *
  * @param array $sites
  *   The sites found, keyed by their folder name under sites/.
@@ -4037,7 +4038,7 @@ function _provision_platform_delete_sites() {
 function _provision_platform_delete_sites_error($sites) {
   $names = is_array($sites) ? array_keys($sites) : array();
   sort($names);
-  drush_set_error('PROVISION_PLATFORM_HAS_SITES', dt('Existing sites were found on this platform: @sites. These sites will need to be deleted before this platform can be deleted. A site that is not listed in the control panel is brought back there by a Verify of this platform, and can then be deleted with its own Delete task.', array(
+  drush_set_error('PROVISION_PLATFORM_HAS_SITES', dt('Existing sites were found on this platform: @sites. These sites will need to be deleted before this platform can be deleted.', array(
     '@sites' => $names ? implode(', ', $names) : '?',
   )));
 }
