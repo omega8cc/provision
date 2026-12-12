@@ -28,8 +28,8 @@ function drush_http_provision_delete() {
         ->succeed('Deleted platform configuration file', 'success')
         ->fail('Failed to delete platform configuration file', 'DRUSH_PERM_ERROR');
     }
-    elseif (_provision_platform_delete_sites()) {
-      drush_set_error(dt('Existing sites were found on this platform. These sites will need to be deleted before this platform can be deleted.'));
+    elseif ($http_delete_sites = _provision_platform_delete_sites()) {
+      _provision_platform_delete_sites_error($http_delete_sites);
     }
     else {
       d()->service('http')->delete_config('platform')
