@@ -266,7 +266,7 @@ function drush_provision_grav_copy_upgrade($new_name = NULL, $platform = NULL) {
 
     // Seed, install, prove, refresh the bundle, clear the cache -- the same
     // sequence the in-place upgrade runs, against the copy's path.
-    if (!_provision_grav_apply_artefact($copy_path, $new_uri, $artefact, $version)) {
+    if (!_provision_grav_apply_artefact($copy_path, $new_uri, $artefact, $version, FALSE)) {
       return FALSE;
     }
   }

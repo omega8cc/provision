@@ -2837,9 +2837,11 @@ function _provision_grav_install_output_errors($output) {
  * themes out of the same archive and clear the cache.
  *
  * $artefact_version is the agreed version from _provision_grav_artefact_version().
+ * $live is FALSE for a copy no request has reached yet: PHP-FPM holds no code
+ * of it, so the flag comes down without the opcode cache wait.
  * Returns TRUE, or FALSE with the error already set.
  */
-function _provision_grav_apply_artefact($site_path, $uri, $artefact, $artefact_version) {
+function _provision_grav_apply_artefact($site_path, $uri, $artefact, $artefact_version, $live = TRUE) {
   $before = _provision_grav_get_version($site_path);
 
   // Before the install: a capsule that never served a web request has no
@@ -2850,20 +2852,18 @@ function _provision_grav_apply_artefact($site_path, $uri, $artefact, $artefact_v
   // system/ and vendor/, so a request that passed index.php's check a moment
   // earlier autoloads from a half-moved vendor/ and answers 500. Raise the
   // flag first and give the requests already running a few seconds to end.
-  // The installer drops the flag when it is done; one raised here goes when
-  // the install returns, either way. The plugin folder lock is not held
-  // across the CLI: the installer takes it itself.
+  // It stays up through the bundle refresh and the opcode cache window. The
+  // plugin folder lock is not held across the CLI: the installer takes it
+  // itself.
   $flag = $site_path . '/.upgrading';
-  $raised = !file_exists($flag) && @file_put_contents($flag, date('Y-m-d H:i:s')) !== FALSE;
-  if ($raised) {
+  $held = _provision_grav_flag_hold($flag);
+  if ($held) {
     sleep(5);
   }
+  $drained = microtime(TRUE);
   $ran = _provision_grav_cli('gpm', 'direct-install -y -n ' . escapeshellarg($artefact), $site_path);
-  if ($raised) {
-    @unlink($flag);
-    clearstatcache();
-  }
   if (!$ran) {
+    _provision_grav_flag_release($flag, $held);
     // The CLI seam already logged the command and its output.
     return drush_set_error('PROVISION_GRAV_UPGRADE_FAILED',
       dt('gpm direct-install failed for !site; the capsule was not upgraded.',
@@ -2879,6 +2879,7 @@ function _provision_grav_apply_artefact($site_path, $uri, $artefact, $artefact_v
   }
   $errors = _provision_grav_install_output_errors($output);
   if (!empty($errors)) {
+    _provision_grav_flag_release($flag, $held);
     return drush_set_error('PROVISION_GRAV_UPGRADE_FAILED',
       dt('The Grav installer reported a failure for !site while exiting 0 (it always does): !lines',
       array('!site' => $site_path, '!lines' => implode(' / ', $errors))));
@@ -2888,6 +2889,7 @@ function _provision_grav_apply_artefact($site_path, $uri, $artefact, $artefact_v
   // capsule itself is asked what it now is.
   $after = _provision_grav_get_version($site_path);
   if ($after !== $artefact_version) {
+    _provision_grav_flag_release($flag, $held);
     return drush_set_error('PROVISION_GRAV_UPGRADE_FAILED',
       dt('Capsule !site reports Grav @after after installing the @wanted artefact (it was @before); the upgrade did not take.',
       array('!site' => $site_path, '@after' => ($after === '' ? dt('nothing readable') : $after), '@wanted' => $artefact_version, '@before' => $before)));
@@ -2898,7 +2900,60 @@ function _provision_grav_apply_artefact($site_path, $uri, $artefact, $artefact_v
   // The bundled plugins and themes the core install deliberately ignores,
   // out of the same archive; it clears the cache as its last step.
   _provision_grav_refresh_bundle($site_path, $artefact);
+  _provision_grav_flag_release($flag, $held, $live ? $drained : NULL);
   return TRUE;
+}
+
+/**
+ * Raise a capsule's maintenance flag as a directory, for a whole upgrade.
+ *
+ * index.php answers 503 while .upgrading exists, but Grav's installer deletes
+ * the flag as its file moves end, whoever raised it, with the bundle refresh
+ * and the opcode cache window still ahead. Its unlink() cannot remove a
+ * directory. index.php ignores a flag older than five minutes, a directory
+ * too (its unlink fails and the request is served), so a process that dies
+ * holding it leaves the site no worse off than a stale flag file. A directory
+ * left by such a process is taken down first; a flag file is another
+ * upgrade's, and is left alone. Returns TRUE when this call raised the flag.
+ */
+function _provision_grav_flag_hold($flag) {
+  if (is_dir($flag) && !is_link($flag)) {
+    @rmdir($flag);
+    clearstatcache();
+  }
+  if (file_exists($flag) || is_link($flag)) {
+    return FALSE;
+  }
+  return @mkdir($flag, 0775);
+}
+
+/**
+ * Take down a flag _provision_grav_flag_hold() raised.
+ *
+ * PHP-FPM re-checks a cached script only every opcache.revalidate_freq
+ * seconds (60 on BOA), so for that long after files are replaced a request
+ * can run the old compiled copy of one class next to the new copy of another:
+ * a core whose Twig changed answered 500 that way for half a minute. No
+ * request has loaded code since $drained, so with $drained given the flag
+ * stays up until every script cached before it is due for a re-check. NULL
+ * takes it down at once.
+ */
+function _provision_grav_flag_release($flag, $held, $drained = NULL) {
+  if (!$held) {
+    return;
+  }
+  if ($drained !== NULL) {
+    $wait = (int) ceil($drained + 61 - microtime(TRUE));
+    if ($wait > 0) {
+      // index.php ignores a flag older than five minutes: date it now.
+      @touch($flag);
+      drush_log(dt('Keeping the site in maintenance for @s more seconds, until PHP-FPM re-checks the code it cached before the upgrade.',
+        array('@s' => $wait)), 'ok');
+      sleep($wait);
+    }
+  }
+  @rmdir($flag);
+  clearstatcache();
 }
 
 /**
