@@ -51,12 +51,16 @@ function drush_provision_static_copy_validate($new_name = NULL, $platform = NULL
   if (!is_object($target) || $target->type !== 'platform' || !provision_platform_is_static($target->root)) {
     return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('@platform is not a static copies platform.', array('@platform' => $platform)));
   }
+  $why = _provision_static_platform_why($target->root);
+  if ($why !== '') {
+    return drush_set_error('PROVISION_STATIC_UNTRUSTED', dt('@platform is not a trusted static copies platform: @why.', array('@platform' => $platform, '@why' => $why)));
+  }
 
   if (!is_string($new_name) || $new_name === '') {
     return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('No name given for the copy.'));
   }
   $new_uri = strtolower(ltrim($new_name, '@'));
-  if (!preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/', $new_uri) || strpos($new_uri, '..') !== FALSE) {
+  if (!preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/D', $new_uri) || strpos($new_uri, '..') !== FALSE) {
     return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('The name @uri is not a plausible domain name.', array('@uri' => $new_uri)));
   }
   if ($new_uri === strtolower(d()->uri) || in_array($new_uri, array_map('strtolower', (array) d()->aliases), TRUE)) {
@@ -69,6 +73,10 @@ function drush_provision_static_copy_validate($new_name = NULL, $platform = NULL
   // The copy of this site already at that name is refreshed; anything else
   // at the name is refused, except a stale alias whose directories are gone.
   $copy_path = $target->root . '/sites/' . $new_uri;
+  $why = _provision_static_chain_why($copy_path, $target->root);
+  if ($why !== '') {
+    return drush_set_error('PROVISION_STATIC_UNTRUSTED', dt('Refused: @why.', array('@why' => $why)));
+  }
   $meta = _provision_static_meta_read($copy_path);
   if (!empty($meta)) {
     if (!isset($meta['source_uri']) || $meta['source_uri'] !== d()->uri) {
@@ -97,12 +105,25 @@ function drush_provision_static_copy_validate($new_name = NULL, $platform = NULL
       return FALSE;
     }
     if (_provision_static_none_db_server() === '') {
+      if ((string) drush_get_option('new_db_server', '') !== '') {
+        return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('@server is not a server with the "none" database service; a static copy is attached to one.', array('@server' => (string) drush_get_option('new_db_server', ''))));
+      }
       return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('No server with the "none" database service is known; a static copy is attached to it. Verify the panel\'s Grav support first.'));
     }
   }
 
-  if (!is_executable('/usr/bin/curl')) {
-    return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('curl is not installed at /usr/bin/curl.'));
+  _provision_static_load_engine();
+  if (!is_executable(PROVISION_STATIC_CURL)) {
+    return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('curl is not installed at @path.', array('@path' => PROVISION_STATIC_CURL)));
+  }
+  // An answer cut off by a limit is told by curl's exit code per transfer.
+  $curl = provision_static_curl_version();
+  if ($curl === '' || version_compare($curl, PROVISION_STATIC_CURL_MIN, '<')) {
+    return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('curl @min or newer is needed at @path (found @v).', array(
+      '@min' => PROVISION_STATIC_CURL_MIN,
+      '@path' => PROVISION_STATIC_CURL,
+      '@v' => $curl === '' ? dt('no version') : $curl,
+    )));
   }
   if (!class_exists('DOMDocument')) {
     return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('The PHP of the task has no DOM extension; the links of a page cannot be read.'));

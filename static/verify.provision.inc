@@ -53,7 +53,31 @@ function drush_provision_static_provision_verify_validate() {
   if (!provision_platform_is_static(d())) {
     return;
   }
+  if (d()->type === 'platform') {
+    // A marked folder is proven before anything is made: who owns it and
+    // every folder above it, and no link. Then the root and the folders
+    // under it get their modes, and the whole test runs again with them.
+    $why = _provision_static_platform_why(d()->root, TRUE, FALSE);
+    if ($why === '') {
+      foreach (array('', '/sites', '/sites/all', '/sites/all/drush') as $sub) {
+        $path = rtrim(d()->root, '/') . $sub;
+        if (is_dir($path) && !is_link($path) && !@chmod($path, 0755)) {
+          $why = dt('@path could not be set to mode 0755', array('@path' => $path));
+          break;
+        }
+      }
+    }
+    if ($why === '') {
+      $why = _provision_static_platform_why(d()->root, TRUE);
+    }
+    if ($why !== '') {
+      return drush_set_error('PROVISION_STATIC_UNTRUSTED', dt('@root is not taken for a static copies platform: @why. A static copies platform must belong to the system user, with no link and no write by group or other on it or on any folder above it.', array('@root' => d()->root, '@why' => $why)));
+    }
+  }
   if (d()->type === 'site') {
+    if (!_provision_static_guard()) {
+      return FALSE;
+    }
     provision_prepare_environment();
     provision_drupal_push_site();
     drush_errors_on();
@@ -68,16 +92,16 @@ function drush_provision_static_pre_provision_verify() {
     return;
   }
   if (d()->type === 'platform') {
-    // The platform drushrc renders into sites/all/drush/drushrc.php.
+    // The platform drushrc renders into sites/all/drush/drushrc.php. Each
+    // folder is made one at a time, with its mode set here.
+    _provision_static_load_engine();
     foreach (array('/sites', '/sites/all', '/sites/all/drush') as $subdir) {
-      $path = d()->root . $subdir;
+      $path = rtrim(d()->root, '/') . $subdir;
       if (is_link($path)) {
         return drush_set_error('PROVISION_STATIC_PLATFORM_LINK', dt('@path is a link; a static copies platform holds none.', array('@path' => $path)));
       }
-      if (!is_dir($path)) {
-        provision_file()->mkdir($path)
-          ->succeed('Created <code>@path</code>')
-          ->fail('Could not create <code>@path</code>', 'DRUSH_PERM_ERROR');
+      if (!provision_static_mkdir($path, 0755)) {
+        return drush_set_error('DRUSH_PERM_ERROR', dt('Could not make @path with mode 0755.', array('@path' => $path)));
       }
     }
   }

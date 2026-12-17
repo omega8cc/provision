@@ -7,6 +7,15 @@
  */
 
 /**
+ * Implements drush_hook_COMMAND_validate().
+ */
+function drush_provision_static_provision_disable_validate() {
+  if (!_provision_static_guard()) {
+    return FALSE;
+  }
+}
+
+/**
  * Implements drush_hook_pre_provision_disable().
  */
 function drush_provision_static_pre_provision_disable($backup_file = NULL) {

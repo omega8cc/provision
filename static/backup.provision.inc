@@ -7,7 +7,10 @@
  * archive, and the mode that carries only a dump is refused. The archive
  * never follows a link (a copy holds none) and leaves out the staging
  * folder and the state of an incomplete run, which the next run starts
- * again from.
+ * again from. It leaves out the last backup of a site the copy replaced
+ * (record/last-backup-*.tar.gz) too: that archive is a backup already, and
+ * every backup of the copy would hold it again, the Delete's safety backup
+ * included. Its note and its composer.lock stay.
  */
 
 /**
@@ -16,6 +19,9 @@
 function drush_provision_static_provision_backup_validate($backup_file = NULL) {
   if (!provision_platform_is_static(d())) {
     return;
+  }
+  if (!_provision_static_guard()) {
+    return FALSE;
   }
   if (d()->type !== 'site') {
     return;
@@ -69,7 +75,11 @@ function drush_provision_static_provision_backup() {
   else {
     $tar = 'tar -c -p -z -f %s';
   }
-  $command = 'cd %s && ' . $tar . ' --exclude=./html.next --exclude=./html.old --exclude=./record/state \'--exclude=./record/ask-*\' .';
+  $kept = glob(d()->site_path . '/record/last-backup-*.tar.gz');
+  if (is_array($kept) && $kept) {
+    drush_log(dt('The archive leaves out the last backup of the replaced site (@file): it is a backup already.', array('@file' => implode(', ', array_map('basename', $kept)))), 'notice');
+  }
+  $command = 'cd %s && ' . $tar . ' --exclude=./html.next --exclude=./html.old --exclude=./record/state \'--exclude=./record/ask-*\' \'--exclude=./record/last-backup-*.tar.gz\' .';
   $result = drush_shell_exec($command, d()->site_path, $backup_file);
   $output = drush_shell_exec_output();
   if (is_file($backup_file)) {
@@ -77,7 +87,7 @@ function drush_provision_static_provision_backup() {
   }
   if (!$result) {
     $first = function_exists('provision_log_tar_output') ? provision_log_tar_output($output, 'Backup archive error', 'error') : '';
-    return drush_set_error('PROVISION_BACKUP_FAILED', dt('Could not back up the static copy') . (($first === '') ? '' : dt(' (@first)', array('@first' => $first))));
+    return drush_set_error('PROVISION_BACKUP_FAILED', dt('Could not back up the static copy') . (($first === '') ? '' : dt(' (!first)', array('!first' => _provision_static_html(_provision_static_site_text($first))))));
   }
 }
 

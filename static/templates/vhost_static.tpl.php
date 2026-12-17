@@ -18,7 +18,7 @@ $static_site = "{$this->root}/sites/{$this->uri}";
 $static_meta = function_exists('_provision_static_meta_read') ? _provision_static_meta_read($static_site) : array();
 $static_promoted = !empty($static_meta['promoted']);
 $static_policy = (!$static_promoted && !empty($static_meta['source_uri'])) ? $static_meta['source_uri'] : $this->uri;
-$static_policy = preg_match('/^[a-z0-9][a-z0-9.-]*$/', $static_policy) ? $static_policy : $this->uri;
+$static_policy = preg_match('/^[a-z0-9][a-z0-9.-]*$/D', $static_policy) ? $static_policy : $this->uri;
 $aegir_root = d('@server_master')->aegir_root;
 $satellite_mode = d('@server_master')->satellite_mode;
 

@@ -18,8 +18,9 @@
  *      dot file, no name the bounds refuse, nothing but files and folders.
  *
  * The copy's index (record/copy/) is what a complete run left of its state:
- * stored.tsv, failed.tsv, redirects.tsv, refused.tsv, starts.tsv. PHP 5.6
- * floor.
+ * stored.tsv, failed.tsv, redirects.tsv, refused.tsv, starts.tsv. A body the
+ * check reads is the task's own answer file (provision_static_ask()) or a
+ * stored file whose name is proven again here. PHP 5.6 floor.
  */
 
 require_once dirname(__FILE__) . '/fetch.inc';
@@ -99,10 +100,14 @@ function provision_static_check_links($html, $index, $state_overflow, $rules, $s
       continue;
     }
     $ctype = $c[3];
-    $file = $html . '/' . $c[5];
     if (stripos($ctype, 'text/html') !== 0 && stripos($ctype, 'text/css') !== 0) {
       continue;
     }
+    if (!provision_static_name_safe($c[5])) {
+      $unresolved[$c[0] . ' (stored name refused)'] = 1;
+      continue;
+    }
+    $file = $html . '/' . $c[5];
     if (time() > $deadline) {
       return array('result' => 'not-judged', 'pages' => $pages, 'unresolved' => count($unresolved), 'list' => array_slice(array_keys($unresolved), 0, 50));
     }
@@ -181,13 +186,16 @@ function provision_static_check_tree($html, $rules) {
     elseif (!$entry->isDir() && !$entry->isFile()) {
       $why = 'neither a file nor a folder';
     }
-    elseif (preg_match('#\.(?:php\d?|phtml|phar)$#i', $rel)) {
+    elseif (preg_match('#\.(?:php\d?|phtml|phar)$#iD', $rel)) {
       $why = 'a PHP file';
     }
     elseif (preg_match('#(?:^|/)\.(?!well-known(?:/|$))#', $rel)) {
       $why = 'a dot file';
     }
-    elseif (strlen($rel) + 1 > $rules['max_len']) {
+    elseif (strlen($rel) + 1 > $rules['max_len'] + 11) {
+      // A page's stored name is its path plus "/index.html", or, for
+      // "?page=N", plus "/index.page-N.html" in place of the query: at
+      // most eleven bytes longer than the longest address the rules take.
       $why = 'a name longer than the bound';
     }
     elseif (!preg_match('//u', $rel)) {
@@ -227,6 +235,9 @@ function provision_static_check_tree($html, $rules) {
  */
 function provision_static_check_sample($live, $copy, $addresses, $scratch) {
   $addresses = array_values(array_unique($addresses));
+  if (!provision_static_mkdir($scratch, 0700)) {
+    return array('result' => 'not-judged', 'asked' => 0, 'differ' => 0, 'list' => array());
+  }
   $a = provision_static_ask($live, $addresses, $scratch . '/live');
   $b = provision_static_ask($copy, $addresses, $scratch . '/copy');
   $diff = array();
@@ -238,11 +249,11 @@ function provision_static_check_sample($live, $copy, $addresses, $scratch) {
       $why[] = 'status ' . $la[0] . ' at the site, ' . $lb[0] . ' at the copy';
     }
     elseif (provision_static_ctype_family($la[1]) !== provision_static_ctype_family($lb[1])) {
-      $why[] = 'type ' . strtok($la[1], ';') . ' at the site, ' . strtok($lb[1], ';') . ' at the copy';
+      $why[] = 'type ' . $la[1] . ' at the site, ' . $lb[1] . ' at the copy';
     }
-    elseif ($la[0] === 200 && stripos($la[1], 'text/html') === 0) {
-      $ta = provision_static_title_of($la[2]);
-      $tb = provision_static_title_of($lb[2]);
+    elseif ($la[0] === 200 && $la[1] === 'text/html') {
+      $ta = provision_static_text_cut(provision_static_title_of($la[2]), 200);
+      $tb = provision_static_text_cut(provision_static_title_of($lb[2]), 200);
       if ($ta !== $tb) {
         $why[] = 'title "' . $ta . '" at the site, "' . $tb . '" at the copy';
       }

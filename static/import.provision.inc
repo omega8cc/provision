@@ -6,6 +6,15 @@
  */
 
 /**
+ * Implements drush_hook_COMMAND_validate().
+ */
+function drush_provision_static_provision_import_validate() {
+  if (!_provision_static_guard()) {
+    return FALSE;
+  }
+}
+
+/**
  * Implements drush_hook_provision_import().
  */
 function drush_provision_static_provision_import() {

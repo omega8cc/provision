@@ -52,6 +52,9 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
   if (d()->type !== 'site' || !provision_platform_is_static(d())) {
     return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('provision-static-cutover runs on a static copy.'));
   }
+  if (!_provision_static_guard()) {
+    return FALSE;
+  }
   if (!drush_get_option('static_cutover_checked', FALSE)) {
     return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('Replace with static copy runs only from the panel, whose form checks the right to delete the site.'));
   }
@@ -98,9 +101,9 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
   if (empty($record) || empty($record['site_path'])) {
     return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('@source has no backend context; run again without a source to take the free name.', array('@source' => $source)));
   }
-  $source_nid = (string) drush_get_option('cutover_source_nid', '');
-  if ($source_nid !== '' && !empty($meta['source_nid']) && $source_nid !== (string) $meta['source_nid']) {
-    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The copy was made of another site node than the one at @uri now.', array('@uri' => $target)));
+  $why = _provision_static_identity_why('node', (string) drush_get_option('cutover_source_nid', ''), isset($meta['source_nid']) ? (string) $meta['source_nid'] : '');
+  if ($why !== '') {
+    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('@uri: @why.', array('@uri' => $target, '@why' => $why)));
   }
   if (isset($record['root']) && !empty($meta['source_root']) && rtrim($record['root'], '/') !== rtrim($meta['source_root'], '/')) {
     drush_log(dt('@uri is on another platform than when the copy was made (@then, now @now).', array('@uri' => $target, '@then' => $meta['source_root'], '@now' => $record['root'])), 'warning');
@@ -118,10 +121,11 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
   // site's own credentials.
   $facts = _provision_static_db_facts($record['site_path']);
   if ($facts['error'] !== '') {
-    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The database of @uri does not open with its own credentials (@why).', array('@uri' => $target, '@why' => $facts['error'])));
+    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The database of @uri does not open with its own credentials (!why).', array('@uri' => $target, '!why' => _provision_static_html(_provision_static_site_text($facts['error'])))));
   }
-  if (!empty($meta['source_db']) && $facts['db_name'] !== $meta['source_db']) {
-    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('@uri records another database than when the copy was made.', array('@uri' => $target)));
+  $why = _provision_static_identity_why('database', (string) $facts['db_name'], isset($meta['source_db']) ? (string) $meta['source_db'] : '');
+  if ($why !== '') {
+    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('@uri: @why.', array('@uri' => $target, '@why' => $why)));
   }
   drush_set_option('static_source_db_bytes', $facts['bytes']);
 
@@ -143,7 +147,7 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
       $refused[] = dt('point @n (@result)', array('@n' => substr($p, 1), '@result' => $check[$p]['result']));
     }
     foreach (array_slice($check[$p]['list'], 0, 5) as $item) {
-      drush_log(dt('Check @n: @item', array('@n' => substr($p, 1), '@item' => $item)), 'notice');
+      drush_log(dt('Check !n: !item', array('!n' => substr($p, 1), '!item' => _provision_static_html(_provision_static_site_text($item)))), 'notice');
     }
   }
   if ($check['p1']['result'] !== 'pass') {
@@ -180,9 +184,22 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
     drush_log(dt('The database @db stays: another site on this server names it too (@other). The Delete keeps it and its login.', array('@db' => $facts['db_name'], '@other' => $other)), 'warning');
   }
 
+  // The last backup follows every link of the site (its mode archives with
+  // tar -h): a link the site or a login planted would put files it leads
+  // to into the archive, a link to a folder would archive that folder again
+  // (one to its own folder without end), and a link to a device or a FIFO
+  // would make an archive no Restore unpacks. The site folder and its two
+  // stores are walked first, following no link.
+  $link_bytes = 0;
+  $bad = _provision_static_backup_walk($record['site_path'], $source, $link_bytes);
+  if ($bad) {
+    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The files of @uri hold what its last backup must not follow or cannot carry: !list. Put the files themselves in each link\'s place, or remove it; a folder the task cannot read must be opened for reading. Then run Replace with static copy again.', array('@uri' => $target, '!list' => _provision_static_html(implode('; ', array_map('_provision_static_site_text', $bad))))));
+  }
+
   // Room for the last backup: the site directory with its files store
-  // followed, and a dump of the database.
-  $need = (function_exists('provision_site_bytes') ? (float) provision_site_bytes($record['site_path'], TRUE) : 0) + (float) $facts['bytes'];
+  // followed, each file a link leads to once more (the archive holds it
+  // again in the link's place), and a dump of the database.
+  $need = (function_exists('provision_site_bytes') ? (float) provision_site_bytes($record['site_path'], TRUE) : 0) + (float) $link_bytes + (float) $facts['bytes'];
   $room = _provision_static_room(d()->site_path);
   if ($room !== -1 && $room < $need) {
     return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The last backup of @uri needs about @need MB and the disk has @room MB above the free space it keeps.', array('@uri' => $target, '@need' => round($need / 1048576), '@room' => round(max(0, $room) / 1048576))));
@@ -217,12 +234,13 @@ function drush_provision_static_cutover($target_domain = NULL) {
     $archive = $record_dir . '/last-backup-' . $stamp . '.tar.gz';
     drush_log(dt('Taking the last backup of @uri, with its files and a dump of its database, into @file.', array('@uri' => $source, '@file' => $archive)), 'ok');
     provision_backend_invoke('@' . $source, 'provision-backup', array($archive), array('selected_backup_mode' => 'site_files_with_mysqldump'));
-    $dump_found = is_file($archive) && drush_shell_exec('tar -tzf %s | grep -qx -e ./database.sql -e database.sql', $archive);
-    if (drush_get_error() || !is_file($archive) || !$dump_found) {
-      if (is_file($archive)) {
+    $why = (drush_get_error() || !is_file($archive) || is_link($archive)) ? dt('the backup task failed') : _provision_static_archive_why($archive);
+    if ($why !== '') {
+      if (is_file($archive) && !is_link($archive)) {
         @unlink($archive);
       }
-      return drush_set_error('PROVISION_STATIC_CUTOVER_FAILED', dt('The last backup of @uri failed or holds no database dump; nothing was deleted.', array('@uri' => $source)));
+      // tar's lines name the site's own files: text the site chose.
+      return drush_set_error('PROVISION_STATIC_CUTOVER_FAILED', dt('The last backup of @uri cannot be used (!why); nothing was deleted.', array('@uri' => $source, '!why' => _provision_static_html(_provision_static_site_text($why)))));
     }
     @chmod($archive, 0600);
     $client = isset($record['client_name']) ? (string) $record['client_name'] : '';
@@ -294,4 +312,208 @@ function drush_provision_static_cutover($target_domain = NULL) {
 function _provision_static_meta_value($site_path, $key) {
   $meta = _provision_static_meta_read($site_path);
   return isset($meta[$key]) ? $meta[$key] : '';
+}
+
+/**
+ * What the last backup of a site must not meet in its folder and its two
+ * stores, walked without following a link: a link that leads outside them
+ * or nowhere, a link to a folder (the backup would archive that folder again
+ * for each link to it, a link to its own folder without end), anything that
+ * is not a regular file, a folder or a link, and a folder the task cannot
+ * read (it cannot be proven). The files and private links of the site folder
+ * are taken only where provision keeps this site's stores, not wherever they
+ * point.
+ *
+ * @param float $link_bytes
+ *   Set to the bytes of the files links lead to: the archive holds each
+ *   again in its link's place.
+ *
+ * @return array
+ *   One line per finding, at most 20.
+ */
+function _provision_static_backup_walk($site_path, $uri, &$link_bytes = NULL) {
+  $site_path = rtrim((string) $site_path, '/');
+  $bad = array();
+  $link_bytes = 0.0;
+  $top = realpath($site_path);
+  if ($top === FALSE || !is_dir($top)) {
+    return array(dt('@path is not a folder', array('@path' => $site_path)));
+  }
+  $roots = array($top);
+  $skip = array();
+  foreach (array('files', 'private') as $type) {
+    $link = $site_path . '/' . $type;
+    if (!is_link($link)) {
+      continue;
+    }
+    $skip[$top . '/' . $type] = TRUE;
+    $res = realpath($link);
+    $want = _provision_static_site_stores($uri, $type);
+    if ($res === FALSE || !in_array($res, $want, TRUE)) {
+      $bad[] = dt('@path is a link to @to, not to this site\'s @type store', array('@path' => $link, '@to' => (string) @readlink($link), '@type' => $type));
+      continue;
+    }
+    $roots[] = $res;
+  }
+  foreach ($roots as $root) {
+    $stack = array($root);
+    while ($stack && count($bad) < 20) {
+      $dir = array_pop($stack);
+      $h = @opendir($dir);
+      if ($h === FALSE) {
+        $bad[] = dt('@path is a folder the task cannot read', array('@path' => $dir));
+        continue;
+      }
+      while (($name = readdir($h)) !== FALSE && count($bad) < 20) {
+        if ($name === '.' || $name === '..') {
+          continue;
+        }
+        $path = $dir . '/' . $name;
+        if (isset($skip[$path])) {
+          continue;
+        }
+        $type = @filetype($path);
+        if ($type === 'dir') {
+          $stack[] = $path;
+        }
+        elseif ($type === 'link') {
+          $to = realpath($path);
+          if ($to === FALSE) {
+            $bad[] = dt('@path is a link that leads nowhere', array('@path' => $path));
+          }
+          elseif (!_provision_static_under_any($to, $roots)) {
+            $bad[] = dt('@path is a link to @to, outside the site\'s folder and its stores', array('@path' => $path, '@to' => $to));
+          }
+          elseif (is_dir($to)) {
+            $bad[] = dt('@path is a link to the folder @to', array('@path' => $path, '@to' => $to));
+          }
+          else {
+            $link_bytes += (float) @filesize($to);
+          }
+        }
+        elseif ($type !== 'file') {
+          $bad[] = dt('@path is a @type, not a file, a folder or a link', array('@path' => $path, '@type' => (string) $type));
+        }
+      }
+      closedir($h);
+    }
+  }
+  return $bad;
+}
+
+/**
+ * Whether a resolved path is one of the folders or lies under one.
+ */
+function _provision_static_under_any($path, $folders) {
+  foreach ($folders as $folder) {
+    if ($path === $folder || strpos($path, rtrim($folder, '/') . '/') === 0) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+/**
+ * The resolved paths a site's files or private store may have, as provision
+ * keeps them: in the account's own store, <home>/static/files/<uri>/<type>
+ * reached with no link on the way, or in its store on attached storage.
+ */
+function _provision_static_site_stores($uri, $type) {
+  $out = array();
+  $home = rtrim((string) d('@server_master')->aegir_root, '/');
+  if ($home === '' || realpath($home) !== $home || !preg_match('/^[a-z0-9][a-z0-9._-]*$/D', (string) $uri)) {
+    return $out;
+  }
+  $out[] = $home . '/static/files/' . $uri . '/' . $type;
+  if (function_exists('_provision_path_web_group_store')) {
+    $mnt = _provision_path_web_group_store($home);
+    if ($mnt !== '') {
+      $out[] = $mnt . '/' . $uri . '/' . $type;
+    }
+  }
+  return $out;
+}
+
+/**
+ * Why the last backup's archive cannot be used, or ''.
+ *
+ * tar lists it with exit status zero, every member is a regular file, a
+ * folder or a link under ./, and ./database.sql is among them. Read as a
+ * stream: a large archive is never held in memory.
+ */
+function _provision_static_archive_why($archive) {
+  $types = 0;
+  $h = @popen('tar -tvzf ' . escapeshellarg($archive) . ' 2>/dev/null', 'r');
+  if ($h === FALSE) {
+    return dt('tar could not be run');
+  }
+  $odd = '';
+  while (($line = fgets($h)) !== FALSE) {
+    $types++;
+    if ($odd === '' && strpos('-dlh', $line[0]) === FALSE) {
+      $odd = rtrim($line);
+    }
+  }
+  if (pclose($h) !== 0) {
+    return dt('tar could not list it');
+  }
+  if ($odd !== '') {
+    return dt('it holds a member that is not a file, a folder or a link: @line', array('@line' => $odd));
+  }
+  $names = 0;
+  $dump = FALSE;
+  $outside = '';
+  $h = @popen('tar -tzf ' . escapeshellarg($archive) . ' 2>/dev/null', 'r');
+  if ($h === FALSE) {
+    return dt('tar could not be run');
+  }
+  while (($line = fgets($h)) !== FALSE) {
+    $names++;
+    $name = rtrim($line, "\n");
+    if ($name === './database.sql') {
+      $dump = TRUE;
+    }
+    if ($outside === '' && $name !== '.' && strpos($name, './') !== 0) {
+      $outside = $name;
+    }
+    if ($outside === '' && preg_match('#(?:^|/)\.\.(?:/|$)#', $name)) {
+      $outside = $name;
+    }
+  }
+  if (pclose($h) !== 0) {
+    return dt('tar could not list it');
+  }
+  if ($names !== $types || $names === 0) {
+    return dt('tar listed it two ways that do not agree');
+  }
+  if ($outside !== '') {
+    return dt('a member is not under ./: @name', array('@name' => $outside));
+  }
+  if (!$dump) {
+    return dt('it holds no ./database.sql');
+  }
+  return '';
+}
+
+/**
+ * Why the site and its copy are not proven the same by one value, or ''.
+ *
+ * Both sides must name it, and alike: a value missing on either side is a
+ * refusal, never a pass.
+ *
+ * @param string $what
+ *   'node' (the panel's node id of the site) or 'database' (its name).
+ * @param string $site
+ *   The value the site has now.
+ * @param string $copy
+ *   The value the copy's record kept when it was made.
+ */
+function _provision_static_identity_why($what, $site, $copy) {
+  if ($site === '' || $copy === '') {
+    return dt('the site and the copy must both name the @what (the site names "@site", the copy "@copy"); make the copy again from the panel', array('@what' => $what, '@site' => $site, '@copy' => $copy));
+  }
+  if ($site !== $copy) {
+    return dt('the copy was made of another @what ("@copy") than the site names now ("@site")', array('@what' => $what, '@site' => $site, '@copy' => $copy));
+  }
+  return '';
 }

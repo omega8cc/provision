@@ -18,6 +18,13 @@
  * a staging folder beside the docroot, which takes the docroot's place in
  * one move only when a run is complete.
  *
+ * The site is not trusted (see reader.inc). Every line of a run file is
+ * written by provision_static_row(), which removes the control characters of
+ * each field; an answer is matched to its request by the task's own counter,
+ * never by a path its answer line carries; a queue line is checked against
+ * the rules again when it is read; and a stored file's folder is proven to
+ * lie inside the staging folder before the file is moved there.
+ *
  * PHP 5.6 floor.
  */
 
@@ -29,6 +36,31 @@ require_once dirname(__FILE__) . '/reader.inc';
  * made, under its own name.
  */
 define('PROVISION_STATIC_AGENT', 'BOA-static-copy/1.0');
+
+/**
+ * The curl the fetch runs, and the one the task's validation tests: BOA
+ * keeps this name linked to the curl it builds.
+ */
+define('PROVISION_STATIC_CURL', '/usr/bin/curl');
+
+/**
+ * The oldest curl the fetch runs with: its write-out gives each transfer's
+ * exit code.
+ */
+define('PROVISION_STATIC_CURL_MIN', '7.75.0');
+
+/**
+ * The version of the curl the fetch runs, or ''.
+ */
+function provision_static_curl_version() {
+  $out = array();
+  $rc = 0;
+  exec(escapeshellarg(PROVISION_STATIC_CURL) . ' -q --version 2>/dev/null', $out, $rc);
+  if ($rc === 0 && isset($out[0]) && preg_match('/^curl ([0-9]+\.[0-9]+\.[0-9]+)/', $out[0], $m)) {
+    return $m[1];
+  }
+  return '';
+}
 
 /**
  * The bounds of a run, with their defaults.
@@ -135,7 +167,7 @@ function provision_static_load_wait($bounds, $deadline, $state) {
       return FALSE;
     }
     if (!$said) {
-      provision_static_append($state, 'rounds.log', 'pause load=' . $load . ' at ' . date('c'));
+      provision_static_row($state, 'rounds.log', array('pause load=' . $load . ' at ' . date('c')));
       drush_log(dt('Static copy: the load is @load on @cpus CPUs; the fetch waits until it falls.', array('@load' => $load, '@cpus' => provision_static_cpus())), 'notice');
       $said = TRUE;
     }
@@ -167,10 +199,53 @@ function provision_static_space_ok($path, $bounds) {
 }
 
 /**
- * Append one line to a state file.
+ * One field of a run file: no tab, line end, NUL or other control character
+ * (they would move a column or add a line), at most $max bytes.
  */
-function provision_static_append($state, $name, $line) {
-  file_put_contents($state . '/' . $name, $line . "\n", FILE_APPEND);
+function provision_static_field($value, $max = 2048) {
+  return substr(preg_replace('/[\x00-\x1F\x7F]/', '', (string) $value), 0, $max);
+}
+
+/**
+ * The one line a row of fields makes in a run file.
+ */
+function provision_static_row_line($fields) {
+  $clean = array();
+  foreach (array_values((array) $fields) as $field) {
+    $clean[] = provision_static_field($field);
+  }
+  return implode("\t", $clean) . "\n";
+}
+
+/**
+ * Append one row to a state file. Every line of every run file is written
+ * here or by provision_static_rows_put(), never built by hand.
+ */
+function provision_static_row($state, $name, $fields) {
+  file_put_contents($state . '/' . $name, provision_static_row_line($fields), FILE_APPEND);
+}
+
+/**
+ * Write rows to a state file, appended or in place of what it held.
+ */
+function provision_static_rows_put($state, $name, $rows, $append) {
+  $body = '';
+  foreach ($rows as $fields) {
+    $body .= provision_static_row_line($fields);
+  }
+  file_put_contents($state . '/' . $name, $body, $append ? FILE_APPEND : 0);
+}
+
+/**
+ * Mark queue rows' keys as seen, once the rows are in a queue: a run killed
+ * in between asks them again rather than losing them.
+ */
+function provision_static_seen_put($state, $rows) {
+  $keys = array();
+  foreach ($rows as $fields) {
+    $keys[] = array($fields[0]);
+  }
+  provision_static_rows_put($state, 'seen.txt', $keys, TRUE);
 }
 
 /**
@@ -240,7 +315,7 @@ function provision_static_tally_write($state, $tally) {
   ksort($tally);
   $body = '';
   foreach ($tally as $key => $value) {
-    $body .= str_replace(array("\t", "\n", "\r"), ' ', $key) . "\t" . (int) $value . "\n";
+    $body .= provision_static_row_line(array($key, (int) $value));
   }
   file_put_contents($state . '/tally.tsv.tmp', $body);
   rename($state . '/tally.tsv.tmp', $state . '/tally.tsv');
@@ -268,6 +343,8 @@ function provision_static_curl_head($door) {
   $cfg[] = 'max-time = 120';
   $cfg[] = 'connect-timeout = 10';
   $cfg[] = 'proto = "=http,https"';
+  // No proxy from the environment takes a request off loopback.
+  $cfg[] = 'noproxy = "*"';
   $cfg[] = 'user-agent = ' . provision_static_curl_quote(PROVISION_STATIC_AGENT);
   $cfg[] = 'connect-to = ' . provision_static_curl_quote($door['connect']);
   if ($door['scheme'] === 'https') {
@@ -277,7 +354,11 @@ function provision_static_curl_head($door) {
   if ($door['auth'] !== '') {
     $cfg[] = 'user = ' . provision_static_curl_quote($door['auth']);
   }
-  $cfg[] = 'write-out = "%{http_code}\t%{content_type}\t%{size_download}\t%{time_total}\t%{redirect_url}\t%{filename_effective}\n"';
+  // The columns curl owns first (the transfer's own exit code says whether
+  // the answer came whole), then the answer's file (the task's own name),
+  // then the two the site chooses, its redirect target and its content
+  // type. provision_static_answers() reads them back.
+  $cfg[] = 'write-out = "%{http_code}\t%{exitcode}\t%{size_download}\t%{time_total}\t%{filename_effective}\t%{redirect_url}\t%{content_type}\n"';
   return $cfg;
 }
 
@@ -296,7 +377,10 @@ function provision_static_curl_exec($cfg_file, $log_file, $err_file) {
   if (is_executable('/usr/bin/ionice')) {
     $prefix .= '/usr/bin/ionice -c3 ';
   }
-  $cmd = $prefix . 'curl -K ' . escapeshellarg($cfg_file) . ' > ' . escapeshellarg($log_file) . ' 2> ' . escapeshellarg($err_file);
+  // -q first: curl reads no config file of its own from the home folder
+  // (.curlrc, .config/curlrc), which the account's shell login may be able
+  // to write; the task's own file is the only one.
+  $cmd = $prefix . escapeshellarg(PROVISION_STATIC_CURL) . ' -q -K ' . escapeshellarg($cfg_file) . ' > ' . escapeshellarg($log_file) . ' 2> ' . escapeshellarg($err_file);
   $out = array();
   $rc = 0;
   exec($cmd, $out, $rc);
@@ -315,34 +399,125 @@ function provision_static_curl_exec($cfg_file, $log_file, $err_file) {
  *   A private scratch folder for the answers.
  *
  * @return array
- *   One row per address that answered: array(code, content type, body
- *   file, redirect target), keyed by its index in $addresses.
+ *   One row per address that answered: array(code, media type, body file,
+ *   redirect target, size), keyed by its index in $addresses. The body file
+ *   is always $dir/<index>, the task's own name.
  */
 function provision_static_ask($door, $addresses, $dir) {
-  if (!is_dir($dir) && !@mkdir($dir, 0700, TRUE)) {
+  if (!provision_static_mkdir($dir, 0700)) {
     return array();
   }
   $base = $door['scheme'] . '://' . $door['host'];
   $cfg = provision_static_curl_head($door);
+  $asked = array();
   foreach (array_values($addresses) as $i => $address) {
     $cfg[] = 'url = ' . provision_static_curl_quote($base . $address);
     $cfg[] = 'output = ' . provision_static_curl_quote($dir . '/' . $i);
+    $asked[$i] = 1;
   }
   $cfg_file = $dir . '/ask.cfg';
   file_put_contents($cfg_file, implode("\n", $cfg) . "\n");
   @chmod($cfg_file, 0600);
   provision_static_curl_exec($cfg_file, $dir . '/ask.log', $dir . '/ask.err');
   @unlink($cfg_file);
+  $dropped = 0;
+  return provision_static_answers($dir . '/ask.log', $dir, $asked, $dropped);
+}
+
+/**
+ * The answers of one curl process, each matched to its request by the
+ * task's own counter.
+ *
+ * An answer line is the write-out of provision_static_curl_head(). The file
+ * column must be exactly $dir/<n> for an index n that was asked and has no
+ * answer yet; the body file is then that name, worked out here. A line that
+ * fails any of it is dropped and counted in $dropped. The site's two columns
+ * come last: a tab in its redirect target or content type stays inside them,
+ * and the content type is cut to a plain media type, or to nothing. An
+ * answer whose transfer did not end well (a time or size limit cut it off)
+ * is a failed one, code 0, whatever status line came before the cut.
+ *
+ * @param string $log_file
+ *   curl's output.
+ * @param string $dir
+ *   The folder the answers were written to.
+ * @param array $asked
+ *   The indices asked, as keys.
+ * @param int $dropped
+ *   Counts the lines dropped.
+ *
+ * @return array
+ *   index => array(code, media type, body file, redirect target, size,
+ *   curl's exit code for the transfer).
+ */
+function provision_static_answers($log_file, $dir, $asked, &$dropped) {
   $rows = array();
-  $log = is_file($dir . '/ask.log') ? file($dir . '/ask.log', FILE_IGNORE_NEW_LINES) : array();
-  foreach ((array) $log as $line) {
-    $c = explode("\t", $line);
-    if (count($c) < 6) {
+  $lines = is_file($log_file) ? file($log_file, FILE_IGNORE_NEW_LINES) : array();
+  $prefix = $dir . '/';
+  foreach ((array) $lines as $line) {
+    $c = explode("\t", $line, 7);
+    if (count($c) !== 7
+      || !preg_match('/^[0-9]{3}$/D', $c[0])
+      || !preg_match('/^[0-9]{1,3}$/D', $c[1])
+      || !preg_match('/^[0-9]{1,15}$/D', $c[2])
+      || strpos($c[4], $prefix) !== 0
+      || !preg_match('/^(?:0|[1-9][0-9]{0,8})$/D', substr($c[4], strlen($prefix)))) {
+      $dropped++;
       continue;
     }
-    $rows[(int) basename($c[5])] = array((int) $c[0], (string) $c[1], $c[5], (string) $c[4]);
+    $i = (int) substr($c[4], strlen($prefix));
+    if (!isset($asked[$i]) || isset($rows[$i])) {
+      $dropped++;
+      continue;
+    }
+    $exit = (int) $c[1];
+    if ($exit !== 0) {
+      $rows[$i] = array(0, '', $prefix . $i, '', (int) $c[2], $exit);
+      continue;
+    }
+    $rows[$i] = array((int) $c[0], provision_static_media_type($c[6]), $prefix . $i, (string) $c[5], (int) $c[2], 0);
   }
   return $rows;
+}
+
+/**
+ * A content type cut to its plain media type (type/subtype, lower case), or
+ * '' for anything else.
+ */
+function provision_static_media_type($ctype) {
+  $t = strtolower(trim((string) strtok((string) $ctype, ';')));
+  return preg_match('#^[a-z0-9][a-z0-9!\#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!\#$&^_.+-]{0,126}$#D', $t) ? $t : '';
+}
+
+/**
+ * Whether a folder's real path is the staging folder's real path or lies
+ * under it.
+ */
+function provision_static_inside($dir, $root) {
+  $rd = realpath($dir);
+  $rr = realpath($root);
+  if ($rd === FALSE || $rr === FALSE) {
+    return FALSE;
+  }
+  return strpos($rd . '/', rtrim($rr, '/') . '/') === 0;
+}
+
+/**
+ * The fields of a queue line, checked again as it is read: four fields, a
+ * kind the engine writes, a request that starts with / and that the rules,
+ * asked of the site's own address plus the request, give back with the same
+ * key. FALSE for any other line, whatever wrote it.
+ */
+function provision_static_queue_fields($line, $job) {
+  $f = explode("\t", (string) $line);
+  if (count($f) !== 4 || $f[1] === '' || $f[1][0] !== '/' || !provision_static_kind_ok($f[3])) {
+    return FALSE;
+  }
+  $r = provision_static_rule($job['scheme'] . '://' . $job['host'] . $f[1], $f[1], $job['rules']);
+  if ($r[0] === FALSE || $r[0] !== $f[0] || $r[1] !== $f[1]) {
+    return FALSE;
+  }
+  return $f;
 }
 
 /**
@@ -365,10 +540,54 @@ function provision_static_ctype_family($ctype) {
  */
 function provision_static_title_of($file) {
   $head = @file_get_contents($file, FALSE, NULL, 0, 262144);
-  if (is_string($head) && preg_match('#<title[^>]*>(.*?)</title>#is', $head, $m)) {
-    return trim(preg_replace('/\s+/u', ' ', html_entity_decode(strip_tags($m[1]), ENT_QUOTES, 'UTF-8')));
+  if (!is_string($head)) {
+    return '';
   }
-  return '';
+  // Found by position, not by a pattern: a page of unclosed title tags
+  // costs no more than its length. No control character is kept.
+  $a = stripos($head, '<title');
+  $b = ($a === FALSE) ? FALSE : strpos($head, '>', $a);
+  $c = ($b === FALSE) ? FALSE : stripos($head, '</title>', $b);
+  if ($c === FALSE) {
+    return '';
+  }
+  $t = html_entity_decode(strip_tags(substr($head, $b + 1, $c - $b - 1)), ENT_QUOTES, 'UTF-8');
+  $t = preg_replace('/[\x00-\x1F\x7F]/', ' ', $t);
+  return trim((string) preg_replace('/\s+/u', ' ', $t));
+}
+
+/**
+ * Make one folder, never its parents: the parent must be a folder already,
+ * and no link. The mode is set, whatever the umask. A task whose copy folder
+ * is gone stops there and never makes it again.
+ */
+function provision_static_mkdir($path, $mode) {
+  $parent = dirname($path);
+  if (!is_dir($parent) || is_link($parent)) {
+    return FALSE;
+  }
+  if (!is_dir($path) && !is_link($path) && !@mkdir($path, $mode)) {
+    return FALSE;
+  }
+  if (!is_dir($path) || is_link($path)) {
+    return FALSE;
+  }
+  return @chmod($path, $mode);
+}
+
+/**
+ * Text the site chose, as the task keeps it: no control character, at most
+ * $max characters (bytes when it is not UTF-8).
+ */
+function provision_static_text_cut($value, $max) {
+  $v = preg_replace('/[\x00-\x1F\x7F]/', '', (string) $value);
+  if (strlen($v) <= $max) {
+    return $v;
+  }
+  if (preg_match('/^.{0,' . (int) $max . '}/su', $v, $m)) {
+    return $m[0];
+  }
+  return substr($v, 0, $max);
 }
 
 /**
@@ -398,6 +617,13 @@ function provision_static_rmtree($path) {
 /**
  * Store one answer of a part of a round.
  *
+ * @param array $q
+ *   The queue line's fields (provision_static_queue_fields()).
+ * @param string $ctype
+ *   The answer's media type (provision_static_media_type()).
+ * @param string $fname
+ *   The answer's body file, the task's own name.
+ *
  * @return string
  *   The stored name, or '' when the answer was not stored (the reason is
  *   in the state files).
@@ -405,27 +631,48 @@ function provision_static_rmtree($path) {
 function provision_static_store($job, $state, $q, $code, $ctype, $size, $redir, $fname, &$tally) {
   $key = $q[0];
   $req = $q[1];
-  $from = isset($q[2]) ? $q[2] : '';
+  $from = $q[2];
   if ($code >= 300 && $code < 400) {
-    provision_static_append($state, 'redirects.tsv', $key . "\t" . $code . "\t" . $redir . "\t" . $from);
+    provision_static_row($state, 'redirects.tsv', array($key, $code, $redir, $from));
     return '';
   }
   if ($code != 200) {
-    provision_static_append($state, 'failed.tsv', $key . "\t" . $code . "\t" . $from);
+    provision_static_row($state, 'failed.tsv', array($key, $code, $from));
     return '';
   }
   $name = provision_static_store_name($key, $ctype);
   if ($name === FALSE) {
-    provision_static_append($state, 'refused.tsv', 'no-store-type:' . strtok($ctype, ';') . "\t" . $req . "\t" . $from);
+    provision_static_row($state, 'refused.tsv', array('no-store-type:' . $ctype, $req, $from));
+    return '';
+  }
+  // The name is proven before anything is made: no folder step, no empty
+  // segment, nothing absolute. The nearest folder on its way that exists is
+  // proven inside the staging folder before any folder is made under it,
+  // and the folder's real path once it is made, so no link on the way
+  // leads outside.
+  if (!provision_static_name_safe($name)) {
+    provision_static_row($state, 'refused.tsv', array('unsafe-name', $req, $from));
     return '';
   }
   $dest = $job['next'] . '/' . $name;
   $dir = dirname($dest);
+  $have = $dir;
+  while (!file_exists($have) && !is_link($have) && $have !== dirname($have)) {
+    $have = dirname($have);
+  }
+  if (!provision_static_inside($have, $job['next'])) {
+    provision_static_row($state, 'refused.tsv', array('unsafe-name', $req, $from));
+    return '';
+  }
   if (!is_dir($dir)) {
     @mkdir($dir, 0755, TRUE);
   }
   if (!is_dir($dir) || is_link($dir)) {
-    provision_static_append($state, 'refused.tsv', 'name-taken' . "\t" . $req . "\t" . $name);
+    provision_static_row($state, 'refused.tsv', array('name-taken', $req, $name));
+    return '';
+  }
+  if (!provision_static_inside($dir, $job['next'])) {
+    provision_static_row($state, 'refused.tsv', array('unsafe-name', $req, $from));
     return '';
   }
   if (file_exists($dest) || is_link($dest)) {
@@ -434,11 +681,11 @@ function provision_static_store($job, $state, $q, $code, $ctype, $size, $redir, 
     provision_static_tally($tally, 'same-name');
     return '';
   }
-  if (!@rename($fname, $dest)) {
-    provision_static_append($state, 'refused.tsv', 'name-taken' . "\t" . $req . "\t" . $name);
+  if (!is_file($fname) || is_link($fname) || !@rename($fname, $dest)) {
+    provision_static_row($state, 'refused.tsv', array('name-taken', $req, $name));
     return '';
   }
-  provision_static_append($state, 'stored.tsv', $key . "\t" . $req . "\t" . $code . "\t" . strtok($ctype, ';') . "\t" . $size . "\t" . $name . "\t" . (isset($q[3]) ? $q[3] : $from));
+  provision_static_row($state, 'stored.tsv', array($key, $req, $code, $ctype, (int) $size, $name, $q[3]));
   provision_static_tally($tally, 'stored');
   provision_static_tally($tally, 'bytes', (int) $size);
   return $name;
@@ -458,26 +705,28 @@ function provision_static_take_link($job, $state, $raw, $kind, $base, $req, &$se
       provision_static_tally($tally, 'other-host-links');
     }
     else {
-      provision_static_append($state, 'refused.tsv', $r[1] . "\t" . $raw . "\t" . $req);
+      provision_static_row($state, 'refused.tsv', array($r[1], $raw, $req));
     }
     return;
   }
+  if (!provision_static_kind_ok($kind)) {
+    $kind = 'other';
+  }
   if ($kind === 'sitemap') {
-    provision_static_append($state, 'starts.tsv', $r[0] . "\tsitemap");
+    provision_static_row($state, 'starts.tsv', array($r[0], 'sitemap'));
   }
   if (isset($seen[$r[0]])) {
     return;
   }
   if (count($seen) >= $job['bounds']['max_items']) {
     provision_static_tally($tally, 'bound:max-items');
-    provision_static_append($state, 'overflow.txt', $r[0] . "\t" . $r[1] . "\t" . $req . "\t" . $kind);
+    provision_static_row($state, 'overflow.txt', array($r[0], $r[1], $req, $kind));
     return;
   }
   $seen[$r[0]] = 1;
-  provision_static_append($state, 'seen.txt', $r[0]);
   provision_static_tally($tally, 'found-by:' . preg_replace('/:.*$/', '', $kind));
-  $next[] = $r[0] . "\t" . $r[1] . "\t" . $req . "\t" . $kind;
-  if (preg_match('/^([^?]*)\?page=(\d+)$/', $r[0], $pm)) {
+  $next[] = array($r[0], $r[1], $req, $kind);
+  if (preg_match('/^([^?]*)\?page=(\d+)$/D', $r[0], $pm)) {
     $pmax[$pm[1]] = max(isset($pmax[$pm[1]]) ? $pmax[$pm[1]] : 0, (int) $pm[2]);
   }
 }
@@ -485,29 +734,41 @@ function provision_static_take_link($job, $state, $raw, $kind, $base, $req, &$se
 /**
  * Read the answers of one part of a round: store them, take their links.
  *
+ * @param array $asked
+ *   The part's queue lines that were asked, as their checked fields
+ *   (provision_static_queue_fields()), keyed by their index in the round.
+ * @param string $raw
+ *   The folder the part's answers were written to.
+ *
  * @return array
- *   The next round's new lines.
+ *   The next round's new rows.
  */
-function provision_static_digest($job, $state, $queue, $log_file, &$seen, &$tally) {
+function provision_static_digest($job, $state, $asked, $raw, $log_file, &$seen, &$tally) {
   $next = array();
   $pmax = array();
   $base_url = $job['scheme'] . '://' . $job['host'];
-  $lines = is_file($log_file) ? file($log_file, FILE_IGNORE_NEW_LINES) : array();
-  foreach ((array) $lines as $row) {
-    $c = explode("\t", $row);
-    if (count($c) < 6) {
-      continue;
-    }
-    list($code, $ctype, $size, $ttot, $redir, $fname) = $c;
-    $idx = (int) basename($fname);
-    if (!isset($queue[$idx])) {
-      continue;
-    }
-    $q = explode("\t", $queue[$idx]);
+  $dropped = 0;
+  $answers = provision_static_answers($log_file, $raw, $asked, $dropped);
+  if ($dropped) {
+    provision_static_tally($tally, 'answer-dropped', $dropped);
+  }
+  foreach ($answers as $idx => $answer) {
+    list($code, $ctype, $fname, $redir, $size, $exit) = $answer;
+    $q = $asked[$idx];
     $req = $q[1];
     $page = $base_url . $req;
-    provision_static_tally($tally, 'status:' . (int) $code);
     provision_static_tally($tally, 'requests');
+    if ($exit !== 0) {
+      // Cut off by a time or size limit, or never answered: not stored,
+      // listed as failed with curl's own reason.
+      provision_static_tally($tally, 'status:curl-' . $exit);
+      provision_static_row($state, 'failed.tsv', array($q[0], 'curl:' . $exit, $q[2]));
+      if (is_file($fname)) {
+        @unlink($fname);
+      }
+      continue;
+    }
+    provision_static_tally($tally, 'status:' . (int) $code);
     $name = provision_static_store($job, $state, $q, (int) $code, $ctype, $size, $redir, $fname, $tally);
     if (is_file($fname)) {
       @unlink($fname);
@@ -530,10 +791,10 @@ function provision_static_digest($job, $state, $queue, $log_file, &$seen, &$tall
       $links = $read['links'];
       $base = $read['base'];
       foreach ($read['forms'] as $form) {
-        provision_static_append($state, 'forms.tsv', $form[0] . "\t" . $req . "\t" . $form[1]);
+        provision_static_row($state, 'forms.tsv', array(provision_static_field($form[0], 128), $req, $form[1]));
       }
       if ($read['ajax']) {
-        provision_static_append($state, 'ajax.txt', $req);
+        provision_static_row($state, 'ajax.txt', array($req));
       }
     }
     elseif (stripos($ctype, 'text/css') === 0) {
@@ -556,13 +817,12 @@ function provision_static_digest($job, $state, $queue, $log_file, &$seen, &$tall
       }
       if (count($seen) >= $job['bounds']['max_items']) {
         provision_static_tally($tally, 'bound:max-items');
-        provision_static_append($state, 'overflow.txt', $pk . "\t" . $pk . "\t" . $pp . "\tpager-expand");
+        provision_static_row($state, 'overflow.txt', array($pk, $pk, $pp, 'pager-expand'));
         continue;
       }
       $seen[$pk] = 1;
-      provision_static_append($state, 'seen.txt', $pk);
       provision_static_tally($tally, 'pager-expanded');
-      $next[] = $pk . "\t" . $pk . "\t" . $pp . "\tpager-expand";
+      $next[] = array($pk, $pk, $pp, 'pager-expand');
     }
   }
   return $next;
@@ -574,8 +834,9 @@ function provision_static_digest($job, $state, $queue, $log_file, &$seen, &$tall
 function provision_static_fetch_seed($job, $state) {
   provision_static_rmtree($state);
   provision_static_rmtree($job['next']);
-  @mkdir($state, 0700, TRUE);
-  @mkdir($job['next'], 0755, TRUE);
+  if (!provision_static_mkdir($state, 0700) || !provision_static_mkdir($job['next'], 0755)) {
+    return FALSE;
+  }
   $seen = array();
   $queue = array();
   $base = $job['scheme'] . '://' . $job['host'] . '/';
@@ -586,23 +847,24 @@ function provision_static_fetch_seed($job, $state) {
     }
     $r = provision_static_rule($abs, $seed[0], $job['rules']);
     if ($r[0] === FALSE) {
-      provision_static_append($state, 'refused.tsv', $r[1] . "\t" . $seed[0] . "\t" . $seed[1]);
+      provision_static_row($state, 'refused.tsv', array($r[1], $seed[0], $seed[1]));
       continue;
     }
     if ($seed[1] !== 'well-known') {
-      provision_static_append($state, 'starts.tsv', $r[0] . "\t" . $seed[1]);
+      provision_static_row($state, 'starts.tsv', array($r[0], $seed[1]));
     }
     if (isset($seen[$r[0]])) {
       continue;
     }
-    $seen[$r[0]] = 1;
-    $queue[] = $r[0] . "\t" . $r[1] . "\t" . $seed[1] . "\t" . $seed[1];
+    $seen[$r[0]] = array($r[0]);
+    $queue[] = array($r[0], $r[1], $seed[1], $seed[1]);
   }
-  file_put_contents($state . '/seen.txt', implode("\n", array_keys($seen)) . (count($seen) ? "\n" : ''));
-  file_put_contents($state . '/queue.0.txt', implode("\n", $queue) . (count($queue) ? "\n" : ''));
+  provision_static_rows_put($state, 'seen.txt', $seen, FALSE);
+  provision_static_rows_put($state, 'queue.0.txt', $queue, FALSE);
   $run = provision_static_run_read($state);
   $run['first_started'] = date('c');
   provision_static_run_write($state, $run);
+  return TRUE;
 }
 
 /**
@@ -617,7 +879,7 @@ function provision_static_fetch_seed($job, $state) {
  *
  * @return array
  *   'end': complete, or incomplete:<bound> (depth, items, time, bytes,
- *   killed); 'rounds', 'requests' and 'seconds' of this run; 'continued':
+ *   killed, or folders when a folder of the run could not be made); 'rounds', 'requests' and 'seconds' of this run; 'continued':
  *   whether it went on from an earlier run.
  */
 function provision_static_fetch($job) {
@@ -629,9 +891,9 @@ function provision_static_fetch($job) {
     'max_seg' => (int) $job['bounds']['max_seg'],
     'max_repeat' => (int) $job['bounds']['max_repeat'],
   );
-  $continued = !$job['fresh'] && is_file($state . '/run.ini') && is_dir($job['next']);
-  if (!$continued) {
-    provision_static_fetch_seed($job, $state);
+  $continued = !$job['fresh'] && is_dir($state) && !is_link($state) && is_file($state . '/run.ini') && is_dir($job['next']) && !is_link($job['next']);
+  if (!$continued && !provision_static_fetch_seed($job, $state)) {
+    return array('end' => 'incomplete:folders', 'rounds' => 0, 'requests' => 0, 'seconds' => 0, 'continued' => FALSE);
   }
   // The copy's files are readable by the web server and writable by the
   // account's system user only, whatever the umask of the task.
@@ -653,29 +915,35 @@ function provision_static_fetch($job) {
   foreach (provision_static_lines($state, 'seen.txt') as $key) {
     $seen[$key] = 1;
   }
-  // Addresses a lower bound left out are taken again while there is room.
+  // Addresses a lower bound left out are taken again while there is room,
+  // each line checked as a queue line is.
   $overflow = provision_static_lines($state, 'overflow.txt');
   if ($overflow && count($seen) < $job['bounds']['max_items']) {
     $back = array();
     $rest = array();
     foreach ($overflow as $line) {
-      $key = strtok($line, "\t");
-      if (isset($seen[$key])) {
+      $f = provision_static_queue_fields($line, $job);
+      if ($f === FALSE) {
+        provision_static_tally($tally, 'queue-dropped');
+        provision_static_row($state, 'refused.tsv', array('queue-line', strtok($line, "\t"), 'overflow.txt'));
+        continue;
+      }
+      if (isset($seen[$f[0]])) {
         continue;
       }
       if (count($seen) < $job['bounds']['max_items']) {
-        $seen[$key] = 1;
-        provision_static_append($state, 'seen.txt', $key);
-        $back[] = $line;
+        $seen[$f[0]] = 1;
+        $back[] = $f;
       }
       else {
-        $rest[] = $line;
+        $rest[] = $f;
       }
     }
     if ($back) {
-      file_put_contents($state . '/queue.' . $run['round'] . '.txt', implode("\n", $back) . "\n", FILE_APPEND);
+      provision_static_rows_put($state, 'queue.' . $run['round'] . '.txt', $back, TRUE);
+      provision_static_seen_put($state, $back);
     }
-    file_put_contents($state . '/overflow.txt', $rest ? implode("\n", $rest) . "\n" : '');
+    provision_static_rows_put($state, 'overflow.txt', $rest, FALSE);
   }
   $requests = 0;
   $rounds = 0;
@@ -719,7 +987,10 @@ function provision_static_fetch($job) {
     $part = array_slice($queue, $pos, (int) $job['bounds']['chunk'], TRUE);
     $raw = $state . '/raw';
     provision_static_rmtree($raw);
-    @mkdir($raw, 0700, TRUE);
+    if (!provision_static_mkdir($raw, 0700)) {
+      $end = 'incomplete:folders';
+      continue;
+    }
     $cfg = provision_static_curl_head($job);
     $free = @disk_free_space($job['next']);
     if ($free !== FALSE) {
@@ -727,36 +998,50 @@ function provision_static_fetch($job) {
       $cfg[] = 'max-filesize = ' . sprintf('%.0f', max(1048576, min($room, 4294967296)));
     }
     $base_url = $job['scheme'] . '://' . $job['host'];
+    // Each line is checked again as it is read: a line that is not one the
+    // engine would write for this site is dropped, not asked.
+    $asked = array();
     foreach ($part as $i => $line) {
-      $f = explode("\t", $line);
+      $f = provision_static_queue_fields($line, $job);
+      if ($f === FALSE) {
+        provision_static_tally($tally, 'queue-dropped');
+        provision_static_row($state, 'refused.tsv', array('queue-line', strtok($line, "\t"), 'queue.' . $r . '.txt'));
+        continue;
+      }
+      $asked[$i] = $f;
       $cfg[] = 'url = ' . provision_static_curl_quote($base_url . $f[1]);
       $cfg[] = 'output = ' . provision_static_curl_quote($raw . '/' . $i);
     }
-    $cfg_file = $state . '/curl.cfg';
-    file_put_contents($cfg_file, implode("\n", $cfg) . "\n");
-    @chmod($cfg_file, 0600);
+    $rc = 0;
     $rs = microtime(TRUE);
-    $rc = provision_static_curl_exec($cfg_file, $state . '/curl.log', $state . '/curl.err');
-    @unlink($cfg_file);
-    if ($rc >= 128) {
-      // Killed: the part is discarded, the next run asks it again.
-      provision_static_rmtree($raw);
-      provision_static_append($state, 'rounds.log', 'round ' . $r . ' part at ' . $pos . ' killed (curl exit ' . $rc . ') at ' . date('c'));
-      $end = 'incomplete:killed';
-      continue;
+    $new = array();
+    if ($asked) {
+      $cfg_file = $state . '/curl.cfg';
+      file_put_contents($cfg_file, implode("\n", $cfg) . "\n");
+      @chmod($cfg_file, 0600);
+      $rc = provision_static_curl_exec($cfg_file, $state . '/curl.log', $state . '/curl.err');
+      @unlink($cfg_file);
+      if ($rc >= 128) {
+        // Killed: the part is discarded, the next run asks it again.
+        provision_static_rmtree($raw);
+        provision_static_row($state, 'rounds.log', array('round ' . $r . ' part at ' . $pos . ' killed (curl exit ' . $rc . ') at ' . date('c')));
+        $end = 'incomplete:killed';
+        continue;
+      }
+      $new = provision_static_digest($job, $state, $asked, $raw, $state . '/curl.log', $seen, $tally);
     }
-    $new = provision_static_digest($job, $state, $queue, $state . '/curl.log', $seen, $tally);
     if ($new) {
-      file_put_contents($state . '/queue.' . ($r + 1) . '.txt', implode("\n", $new) . "\n", FILE_APPEND);
+      provision_static_rows_put($state, 'queue.' . ($r + 1) . '.txt', $new, TRUE);
+      provision_static_seen_put($state, $new);
     }
     provision_static_rmtree($raw);
-    $requests += count($part);
+    $requests += count($asked);
     $run['pos'] = $pos + count($part);
-    $run['requests'] = (int) $run['requests'] + count($part);
+    $run['requests'] = (int) $run['requests'] + count($asked);
     provision_static_run_write($state, $run);
     provision_static_tally_write($state, $tally);
-    provision_static_append($state, 'rounds.log', sprintf('round %d part %d-%d curl_rc=%d seconds=%.1f next=%d',
-      $r, $pos, $pos + count($part), $rc, microtime(TRUE) - $rs, count($new)));
+    provision_static_row($state, 'rounds.log', array(sprintf('round %d part %d-%d curl_rc=%d seconds=%.1f next=%d',
+      $r, $pos, $pos + count($part), $rc, microtime(TRUE) - $rs, count($new))));
     drush_log(dt('Static copy: round @round, @done of @all addresses asked.', array(
       '@round' => $r + 1,
       '@done' => $pos + count($part),

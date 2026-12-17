@@ -8,6 +8,13 @@
  * against saved pages with no server, on every PHP the backend runs on. PHP
  * 5.6 floor: no ??, no type declarations, no arrow functions.
  *
+ * The site being copied is not trusted: its pages, header lines, redirects
+ * and database names are its own choice, and the task runs as the account's
+ * system user. Nothing read here decides a file the task reads or writes, or
+ * a host it asks: an address is kept only on the site's own name, a stored
+ * name is proven before it is used (provision_static_name_safe()), and the
+ * kind of a link is cut to a closed set of characters.
+ *
  * $conf, passed to every rule, holds:
  *   host        the site's name, lower case
  *   scheme      http or https
@@ -21,7 +28,7 @@
  * request and dropped from the stored name.
  */
 function provision_static_asset_pattern() {
-  return '/\.(css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|ogg|ogv|mp3|wav|m4a|pdf|zip|gz|txt|xml|json|csv|docx?|xlsx?|pptx?|odt|ods)$/i';
+  return '/\.(css|js|mjs|map|png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|ogg|ogv|mp3|wav|m4a|pdf|zip|gz|txt|xml|json|csv|docx?|xlsx?|pptx?|odt|ods)$/iD';
 }
 
 /**
@@ -147,12 +154,12 @@ function provision_static_is_schemeless($raw) {
   if (!preg_match('#^((?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.([a-z]{2,24}))(?:[/?:]|$)#i', $raw, $hm)) {
     return FALSE;
   }
-  if (preg_match('/^(?:html?|php\d?|aspx?|jsp|cgi|pl|shtml|xhtml|css|js|json|xml|txt|pdf|jpe?g|png|gif|svg|webp|avif|ico|zip|gz|mp[34]|webm|woff2?|ttf|csv|docx?|xlsx?)$/i', $hm[2])) {
+  if (preg_match('/^(?:html?|php\d?|aspx?|jsp|cgi|pl|shtml|xhtml|css|js|json|xml|txt|pdf|jpe?g|png|gif|svg|webp|avif|ico|zip|gz|mp[34]|webm|woff2?|ttf|csv|docx?|xlsx?)$/iD', $hm[2])) {
     return FALSE;
   }
   return stripos($hm[1], 'www.') === 0
     || substr_count($hm[1], '.') >= 2
-    || (preg_match('/^(?:com|org|net|edu|gov|info|biz|io|eu|pl|de|uk|fr|nl|ru|us|ca|au)$/i', $hm[2])
+    || (preg_match('/^(?:com|org|net|edu|gov|info|biz|io|eu|pl|de|uk|fr|nl|ru|us|ca|au)$/iD', $hm[2])
       && preg_match('#^[^/?]+[/?]#', $raw));
 }
 
@@ -174,6 +181,11 @@ function provision_static_is_schemeless($raw) {
 function provision_static_rule($abs, $raw, $conf) {
   if (provision_static_is_schemeless($raw)) {
     return array(FALSE, 'schemeless');
+  }
+  // A control character, raw or encoded, has no place in an address, and
+  // would reach a run file or a stored name.
+  if (preg_match('/[\x00-\x1F\x7F]/', $abs) || preg_match('/[\x00-\x1F\x7F]/', rawurldecode($abs))) {
+    return array(FALSE, 'unparsable');
   }
   $p = @parse_url($abs);
   if (!$p || !isset($p['host']) || !isset($p['scheme'])) {
@@ -223,7 +235,7 @@ function provision_static_rule($abs, $raw, $conf) {
     if ($isasset) {
       return array($path, $path . '?' . $query);
     }
-    if (preg_match('/^page=(\d{1,6})$/', $query)) {
+    if (preg_match('/^page=(\d{1,6})$/D', $query)) {
       return array($path . '?' . $query, $path . '?' . $query);
     }
     $names = array();
@@ -251,14 +263,14 @@ function provision_static_store_name($key, $ctype) {
   $rel = rawurldecode(ltrim($path, '/'));
   $ishtml = stripos($ctype, 'text/html') === 0;
   $last = basename('/' . $rel);
-  $hasext = $rel !== '' && substr($rel, -1) !== '/' && preg_match('/\.[A-Za-z0-9]{1,5}$/', $last);
-  if ($hasext && (!$ishtml || preg_match(provision_static_asset_pattern(), $path) || preg_match('/\.html?$/i', $last))) {
+  $hasext = $rel !== '' && substr($rel, -1) !== '/' && preg_match('/\.[A-Za-z0-9]{1,5}$/D', $last);
+  if ($hasext && (!$ishtml || preg_match(provision_static_asset_pattern(), $path) || preg_match('/\.html?$/iD', $last))) {
     return $rel;
   }
   $dir = rtrim($rel, '/');
   $dir = $dir === '' ? '' : $dir . '/';
   if ($ishtml) {
-    if ($query !== '' && preg_match('/^page=(\d+)$/', $query, $m)) {
+    if ($query !== '' && preg_match('/^page=(\d+)$/D', $query, $m)) {
       return $dir . 'index.page-' . $m[1] . '.html';
     }
     return $dir . 'index.html';
@@ -276,6 +288,42 @@ function provision_static_store_name($key, $ctype) {
 }
 
 /**
+ * Whether a stored name may be used under the staging folder: a relative
+ * path with no empty, dot or dot-dot segment and no control character. The
+ * store proves the folder's real path too, once it is made.
+ */
+function provision_static_name_safe($name) {
+  $name = (string) $name;
+  if ($name === '' || $name[0] === '/' || preg_match('/[\x00-\x1F\x7F]/', $name)) {
+    return FALSE;
+  }
+  foreach (explode('/', $name) as $seg) {
+    if ($seg === '' || $seg === '.' || $seg === '..') {
+      return FALSE;
+    }
+  }
+  return TRUE;
+}
+
+/**
+ * A word of a link's kind from page text (a tag name, a rel value): lower
+ * case, white space as one space, nothing but letters, digits, spaces and
+ * hyphens, at most $max characters.
+ */
+function provision_static_kind_word($text, $max = 32) {
+  $w = preg_replace('/\s+/', ' ', strtolower((string) $text));
+  $w = trim(preg_replace('/[^a-z0-9 -]/', '', $w));
+  return rtrim(substr($w, 0, $max));
+}
+
+/**
+ * Whether a kind read back from a queue line is one the engine writes.
+ */
+function provision_static_kind_ok($kind) {
+  return (bool) preg_match('/^[a-z0-9@: -]{1,64}$/D', (string) $kind);
+}
+
+/**
  * The names the copy's vhost tries for an address, in its own order: the
  * page file, the file itself, then the three stored kinds of a non-page.
  */
@@ -286,7 +334,7 @@ function provision_static_served_names($key) {
   $rel = rtrim(rawurldecode(ltrim($path, '/')), '/');
   $dir = $rel === '' ? '' : $rel . '/';
   $page = 'index.html';
-  if (preg_match('/^page=(\d{1,6})$/', $query, $m)) {
+  if (preg_match('/^page=(\d{1,6})$/D', $query, $m)) {
     $page = 'index.page-' . $m[1] . '.html';
   }
   $names = array($dir . $page);
@@ -397,16 +445,17 @@ function provision_static_html_links($html, $page) {
   );
   foreach ($attrs as $at => $q) {
     foreach ($xp->query($q) as $n) {
-      $kind = strtolower($n->nodeName) . '@' . $at;
-      if (strtolower($n->nodeName) === 'link') {
-        $kind .= ':' . strtolower($n->getAttribute('rel'));
+      $tag = provision_static_kind_word($n->nodeName, 16);
+      $kind = $tag . '@' . $at;
+      if ($tag === 'link') {
+        $kind .= ':' . provision_static_kind_word($n->getAttribute('rel'));
       }
       $out[] = array($n->getAttribute($at), $kind);
     }
   }
   foreach ($xp->query('//*[@srcset]') as $n) {
     foreach (provision_static_srcset($n->getAttribute('srcset')) as $u) {
-      $out[] = array($u, strtolower($n->nodeName) . '@srcset');
+      $out[] = array($u, provision_static_kind_word($n->nodeName, 16) . '@srcset');
     }
   }
   // The usual lazy-loading attributes.
@@ -414,7 +463,7 @@ function provision_static_html_links($html, $page) {
   foreach ($lazy as $at) {
     foreach ($xp->query('//*[@' . $at . ']') as $n) {
       $v = trim($n->getAttribute($at));
-      $v = preg_replace('/^url\(([\'"]?)(.*)\1\)$/', '$2', $v);
+      $v = preg_replace('/^url\(([\'"]?)(.*)\1\)$/D', '$2', $v);
       $out[] = array($v, 'lazy@' . $at);
     }
   }

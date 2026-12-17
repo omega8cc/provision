@@ -80,7 +80,10 @@ function provision_static_drush_command() {
     'examples' => array(
       'drush @example.com provision-static-copy @static.example.com @platform_static' => 'Make a static copy of example.com at static.example.com.',
     ),
-    'bootstrap' => DRUSH_BOOTSTRAP_DRUPAL_ROOT,
+    // Drush's own level: at the root level Drush 8 includes the site's
+    // bootstrap.inc, or its Composer autoloader, to learn the core's
+    // version. The copy needs the site's record and nothing of its code.
+    'bootstrap' => DRUSH_BOOTSTRAP_DRUSH,
   );
   $items['provision-static-cutover'] = array(
     'description' => 'Replace a site with its static copy: check the copy again, take the last backup of the site into the copy\'s record, delete the site through the panel\'s Delete task, then rename the copy to the site\'s name. Runs on the copy.',
@@ -167,6 +170,11 @@ function provision_static_provision_config_load_templates($config) {
   if (!is_string($root) || $root === '' || !provision_platform_is_static($root)) {
     return array();
   }
+  $why = _provision_static_platform_why($root);
+  if ($why !== '') {
+    drush_set_error('PROVISION_STATIC_UNTRUSTED', dt('No vhost is written for a static copy on @root: @why.', array('@root' => $root, '@why' => $why)));
+    return array();
+  }
   if (!$config->site_enabled) {
     return array();
   }
@@ -192,6 +200,205 @@ function _provision_static_record($site_path) {
 }
 
 /**
+ * The task's effective user id, or -1 when PHP cannot tell it.
+ */
+function _provision_static_euid() {
+  return function_exists('posix_geteuid') ? (int) posix_geteuid() : -1;
+}
+
+/**
+ * Why a folder or a file is not the task's own to write into, or ''.
+ *
+ * It must be of the kind asked, no link, owned by the task's effective user
+ * and not writable by group or other: an account's shell logins share its
+ * system user's group, so a group write bit is a login's write.
+ *
+ * @param string $path
+ *   The path, never followed.
+ * @param string $kind
+ *   'dir' or 'file'.
+ * @param bool $check_mode
+ *   FALSE to leave the write bits out (the static Verify sets them).
+ */
+function _provision_static_own_why($path, $kind, $check_mode = TRUE) {
+  clearstatcache();
+  $st = @lstat($path);
+  if ($st === FALSE) {
+    return dt('@path is missing', array('@path' => $path));
+  }
+  $type = $st['mode'] & 0170000;
+  if ($type === 0120000) {
+    return dt('@path is a link', array('@path' => $path));
+  }
+  if ($kind === 'dir' && $type !== 0040000) {
+    return dt('@path is not a folder', array('@path' => $path));
+  }
+  if ($kind === 'file' && $type !== 0100000) {
+    return dt('@path is not a regular file', array('@path' => $path));
+  }
+  $uid = _provision_static_euid();
+  if ($uid < 0) {
+    return dt('the task cannot tell its own user (PHP has no posix functions)');
+  }
+  if ((int) $st['uid'] !== $uid) {
+    return dt('@path belongs to user @owner, not to the task\'s user @uid', array('@path' => $path, '@owner' => $st['uid'], '@uid' => $uid));
+  }
+  if ($check_mode && ($st['mode'] & 0022)) {
+    return dt('@path can be written by group or other (mode @mode)', array('@path' => $path, '@mode' => sprintf('%04o', $st['mode'] & 07777)));
+  }
+  return '';
+}
+
+/**
+ * Why a folder is not a trusted static copies platform, or ''.
+ *
+ * The marker file says what a folder is for; it does not make the folder
+ * safe to write into. A platform is trusted by its path: its root is its own
+ * real path (no link on the way), the root, the marker and sites/ belong to
+ * the task's user, none is a link and none can be written by group or other,
+ * and every folder above the root belongs to that user or to root and cannot
+ * be written by group or other. sites/all, sites/all/drush and the platform's
+ * drushrc.php, which Drush loads, are held to the same when they exist.
+ *
+ * @param string $root
+ *   The platform's root.
+ * @param bool $verify
+ *   TRUE for the static Verify of the platform: sites/ may be missing,
+ *   which it makes.
+ * @param bool $modes
+ *   FALSE for the static Verify before it sets the modes of the root and of
+ *   the folders under it: their write bits are left out.
+ */
+function _provision_static_platform_why($root, $verify = FALSE, $modes = TRUE) {
+  $root = (string) $root;
+  if ($root === '' || $root[0] !== '/' || $root === '/') {
+    return dt('@root is not a platform root', array('@root' => $root));
+  }
+  $root = rtrim($root, '/');
+  $uid = _provision_static_euid();
+  if ($uid < 0) {
+    return dt('the task cannot tell its own user (PHP has no posix functions)');
+  }
+  clearstatcache();
+  $real = realpath($root);
+  if ($real === FALSE || $real !== $root) {
+    return dt('@root is not its own real path (a link on its way, or no folder)', array('@root' => $root));
+  }
+  for ($dir = dirname($root); TRUE; $dir = dirname($dir)) {
+    $st = @lstat($dir);
+    if ($st === FALSE || ($st['mode'] & 0170000) !== 0040000) {
+      return dt('@path, above the platform, is not a folder', array('@path' => $dir));
+    }
+    if ((int) $st['uid'] !== 0 && (int) $st['uid'] !== $uid) {
+      return dt('@path, above the platform, belongs to user @owner', array('@path' => $dir, '@owner' => $st['uid']));
+    }
+    if ($st['mode'] & 0022) {
+      return dt('@path, above the platform, can be written by group or other (mode @mode)', array('@path' => $dir, '@mode' => sprintf('%04o', $st['mode'] & 07777)));
+    }
+    if ($dir === '/') {
+      break;
+    }
+  }
+  $why = _provision_static_own_why($root, 'dir', $modes);
+  if ($why === '') {
+    $why = _provision_static_own_why($root . '/boa-static-copies.info', 'file');
+  }
+  if ($why === '' && !($verify && !file_exists($root . '/sites') && !is_link($root . '/sites'))) {
+    $why = _provision_static_own_why($root . '/sites', 'dir', $modes);
+  }
+  foreach (array('/sites/all' => 'dir', '/sites/all/drush' => 'dir', '/sites/all/drush/drushrc.php' => 'file') as $sub => $kind) {
+    if ($why === '' && (file_exists($root . $sub) || is_link($root . $sub))) {
+      $why = _provision_static_own_why($root . $sub, $kind, $modes || $kind === 'file');
+    }
+  }
+  return $why;
+}
+
+/**
+ * Why a copy's own folders are not the task's own, or ''.
+ *
+ * The copy folder is sites/<name> of its platform, and it and every folder of
+ * the copy that exists (html, pages, record, html.next, html.old, the run's
+ * state and index, the scratch folders of the live asks) and its
+ * drushrc.php pass _provision_static_own_why(). With the platform proven, a
+ * login cannot put anything in their place after this check. '' as well when
+ * the copy folder does not exist at all: there is nothing to write into.
+ */
+function _provision_static_chain_why($site_path, $root) {
+  $site_path = rtrim((string) $site_path, '/');
+  $name = basename($site_path);
+  if (dirname($site_path) !== rtrim((string) $root, '/') . '/sites' || $name === '' || $name[0] === '.' || $name === 'all') {
+    return dt('@path is not a copy folder of the platform @root', array('@path' => $site_path, '@root' => $root));
+  }
+  if (!file_exists($site_path) && !is_link($site_path)) {
+    return '';
+  }
+  $dirs = array('', '/html', '/pages', '/record', '/html.next', '/html.old', '/record/state', '/record/copy');
+  $asks = glob($site_path . '/record/ask-*');
+  foreach (is_array($asks) ? $asks : array() as $ask) {
+    $dirs[] = substr($ask, strlen($site_path));
+  }
+  foreach ($dirs as $sub) {
+    $path = $site_path . $sub;
+    if ($sub !== '' && !file_exists($path) && !is_link($path)) {
+      continue;
+    }
+    $why = _provision_static_own_why($path, 'dir');
+    if ($why !== '') {
+      return $why;
+    }
+  }
+  if (file_exists($site_path . '/drushrc.php') || is_link($site_path . '/drushrc.php')) {
+    return _provision_static_own_why($site_path . '/drushrc.php', 'file');
+  }
+  return '';
+}
+
+/**
+ * Refuse a static task on a platform or a copy that is not proven.
+ *
+ * TRUE when the context is no static copies platform or copy, or is a proven
+ * one (_provision_static_platform_why(), and for a copy
+ * _provision_static_chain_why()); otherwise the error is set. Every static
+ * task calls it before it writes anything.
+ */
+function _provision_static_guard($context = NULL) {
+  if (is_null($context)) {
+    $context = d();
+  }
+  if (!provision_platform_is_static($context)) {
+    return TRUE;
+  }
+  $why = _provision_static_platform_why($context->root);
+  if ($why === '' && $context->type === 'site') {
+    $why = _provision_static_chain_why($context->site_path, $context->root);
+  }
+  if ($why === '') {
+    return TRUE;
+  }
+  return drush_set_error('PROVISION_STATIC_UNTRUSTED', dt('Refused: @why. A static copies platform and its copies must belong to the system user, with no link and no write by group or other on them or on any folder above the platform.', array('@why' => $why)));
+}
+
+/**
+ * Text the site chose (a page's title, a form id, an address, a database
+ * message), as the task keeps it: no control character, at most 200
+ * characters.
+ */
+function _provision_static_site_text($value) {
+  _provision_static_load_engine();
+  return provision_static_text_cut($value, 200);
+}
+
+/**
+ * Text for the panel's task log: <, > and & escaped, once. The panel prints a
+ * task message as markup and keeps links in it, so the site's text goes in
+ * escaped by the task, through a ! placeholder that no core escapes again.
+ */
+function _provision_static_html($text) {
+  return htmlspecialchars((string) $text, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+/**
  * Read a copy's record/meta.ini; array() when there is none.
  */
 function _provision_static_meta_read($site_path) {
@@ -208,14 +415,15 @@ function _provision_static_meta_read($site_path) {
  */
 function _provision_static_meta_write($site_path, $changes) {
   $record = _provision_static_record($site_path);
-  if (!is_dir($record) && !@mkdir($record, 0700, TRUE)) {
+  // Never made here: a copy whose record is gone is not written again.
+  if (!is_dir($record) || is_link($record)) {
     return FALSE;
   }
   $meta = array_merge(_provision_static_meta_read($site_path), $changes);
   ksort($meta);
   $body = "; The record of a static copy, written by its tasks.\n";
   foreach ($meta as $key => $value) {
-    if (!preg_match('/^[a-z0-9_]+$/', $key)) {
+    if (!preg_match('/^[a-z0-9_]+$/D', $key)) {
       continue;
     }
     $body .= $key . ' = "' . str_replace(array('"', "\n", "\r"), '', (string) $value) . "\"\n";
@@ -243,12 +451,12 @@ function _provision_static_carry_write($site_path, $record) {
   );
   foreach ((array) (isset($record['aliases']) ? $record['aliases'] : array()) as $alias) {
     $alias = strtolower(trim((string) $alias));
-    if ($alias !== '' && preg_match('#^[a-z0-9][a-z0-9./-]*$#', $alias)) {
+    if ($alias !== '' && preg_match('#^[a-z0-9][a-z0-9./-]*$#D', $alias)) {
       $carry['aliases'][] = $alias;
     }
   }
   if (!empty($record['redirection']) && is_string($record['redirection'])) {
-    $carry['redirection'] = strtolower($record['redirection']);
+    $carry['redirection'] = _provision_static_host_name(strtolower($record['redirection']));
   }
   if (!empty($record['ssl_enabled'])) {
     $carry['ssl_enabled'] = (int) $record['ssl_enabled'];
@@ -258,11 +466,26 @@ function _provision_static_carry_write($site_path, $record) {
       $carry['auth'][$key] = $record[$key];
     }
   }
+  // A value json_encode() cannot take (a basic authentication value that is
+  // not UTF-8) refuses the cutover: an empty file would drop the site's
+  // names at the rename without a word.
+  $json = json_encode($carry);
+  if (!is_string($json) || $json === '') {
+    return FALSE;
+  }
   $file = _provision_static_record($site_path) . '/carry.json';
   $old = umask(077);
-  $ok = @file_put_contents($file . '.tmp', json_encode($carry)) !== FALSE && @rename($file . '.tmp', $file);
+  $ok = @file_put_contents($file . '.tmp', $json) !== FALSE && @chmod($file . '.tmp', 0600) && @rename($file . '.tmp', $file);
   umask($old);
   return $ok ? $carry : FALSE;
+}
+
+/**
+ * A host name and nothing else, lower case, or ''.
+ */
+function _provision_static_host_name($name) {
+  $name = (string) $name;
+  return preg_match('/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/D', $name) ? $name : '';
 }
 
 /**
@@ -281,6 +504,7 @@ function _provision_static_carry_read($site_path) {
       }
     }
   }
+  $carry['redirection'] = _provision_static_host_name($carry['redirection']);
   return $carry;
 }
 
@@ -288,21 +512,35 @@ function _provision_static_carry_read($site_path) {
  * Make the folders of a copy with their modes.
  */
 function _provision_static_make_dirs($site_path) {
+  _provision_static_load_engine();
   $old = umask(022);
   $ok = TRUE;
   foreach (array('' => 0755, '/html' => 0755, '/pages' => 0755, '/record' => 0700) as $dir => $mode) {
-    $path = $site_path . $dir;
-    if (is_link($path)) {
-      $ok = FALSE;
-      continue;
-    }
-    if (!is_dir($path)) {
-      $ok = @mkdir($path, $mode) && $ok;
-    }
-    $ok = @chmod($path, $mode) && $ok;
+    $ok = provision_static_mkdir($site_path . $dir, $mode) && $ok;
   }
   umask($old);
   return $ok;
+}
+
+/**
+ * Whether a server alias file is that of a server with no database service.
+ * The file is read, never loaded.
+ */
+function _provision_static_is_none_server($file) {
+  if (!is_file($file) || is_link($file)) {
+    return FALSE;
+  }
+  $text = @file_get_contents($file, FALSE, NULL, 0, 1048576);
+  if (!is_string($text)) {
+    return FALSE;
+  }
+  // The panel writes no service type it holds as none, so its no-database
+  // server (hosting_grav's, named none.<panel host>) has no db_service_type
+  // line at all.
+  $typed_none = preg_match('/[\'"]db_service_type[\'"]\s*=>\s*[\'"](?:none|NONE)[\'"]/', $text);
+  $untyped = !preg_match('/[\'"](?:db|http)_service_type[\'"]\s*=>/', $text)
+    && preg_match('/[\'"]remote_host[\'"]\s*=>\s*[\'"]none\./', $text);
+  return $typed_none || $untyped;
 }
 
 /**
@@ -313,26 +551,20 @@ function _provision_static_make_dirs($site_path) {
  * never loaded as a context. '' when there is none.
  */
 function _provision_static_none_db_server() {
+  $home = drush_server_home() . '/.drush/';
   $named = drush_get_option('new_db_server', '');
   if (is_string($named) && $named !== '') {
-    return '@' . ltrim($named, '@');
+    // A server named on the command line is held to the same test as the
+    // one found: a copy is never attached to a database server.
+    $named = ltrim($named, '@');
+    if (!preg_match('/^server_[a-z0-9_.-]+$/D', $named) || !_provision_static_is_none_server($home . $named . '.alias.drushrc.php')) {
+      return '';
+    }
+    return '@' . $named;
   }
-  $files = glob(drush_server_home() . '/.drush/server_*.alias.drushrc.php');
+  $files = glob($home . 'server_*.alias.drushrc.php');
   foreach (is_array($files) ? $files : array() as $file) {
-    if (is_link($file)) {
-      continue;
-    }
-    $text = @file_get_contents($file);
-    if (!is_string($text)) {
-      continue;
-    }
-    // The panel writes no service type it holds as none, so its
-    // no-database server (hosting_grav's, named none.<panel host>) has
-    // no db_service_type line at all.
-    $typed_none = preg_match('/[\'"]db_service_type[\'"]\s*=>\s*[\'"](?:none|NONE)[\'"]/', $text);
-    $untyped = !preg_match('/[\'"](?:db|http)_service_type[\'"]\s*=>/', $text)
-      && preg_match('/[\'"]remote_host[\'"]\s*=>\s*[\'"]none\./', $text);
-    if ($typed_none || $untyped) {
+    if (_provision_static_is_none_server($file)) {
       return '@' . basename($file, '.alias.drushrc.php');
     }
   }
@@ -544,7 +776,10 @@ function _provision_static_serving_aliases($context) {
   }
   foreach ((array) $context->aliases as $alias) {
     $alias = strtolower(trim((string) $alias));
-    if ($alias === '' || strpos($alias, '/') !== FALSE || preg_match('/\.(?:nodns|dev|devel)\./', $alias)) {
+    // A host name and nothing else: it becomes part of a file name in the
+    // docroot and of curl's connect-to line.
+    if (_provision_static_host_name($alias) === ''
+      || preg_match('/\.(?:nodns|dev|devel)\./', $alias)) {
       continue;
     }
     $out[] = $alias;
@@ -612,12 +847,17 @@ function _provision_static_plain_404() {
  */
 function _provision_static_write_pages($site_path, $live, $site_name) {
   $pages = $site_path . '/pages';
+  if (!is_dir($pages) || is_link($pages)) {
+    return array(FALSE, FALSE);
+  }
   $scratch = _provision_static_record($site_path) . '/ask-404';
   $probe = '/__boa-static-copy-not-found-' . substr(md5(uniqid('', TRUE)), 0, 12);
   $rows = provision_static_ask($live, array($probe), $scratch);
   $body = '';
-  if (isset($rows[0]) && $rows[0][0] === 404 && stripos($rows[0][1], 'text/html') === 0 && is_file($rows[0][2])) {
-    $body = (string) @file_get_contents($rows[0][2]);
+  // The body is the task's own answer file under the scratch folder
+  // (provision_static_ask()), never a path the answer names.
+  if (isset($rows[0]) && $rows[0][0] === 404 && $rows[0][1] === 'text/html' && is_file($rows[0][2]) && !is_link($rows[0][2])) {
+    $body = (string) @file_get_contents($rows[0][2], FALSE, NULL, 0, 1048576);
   }
   provision_static_rmtree($scratch);
   $own = ($body !== '');
@@ -625,8 +865,8 @@ function _provision_static_write_pages($site_path, $live, $site_name) {
     $body = _provision_static_plain_404();
   }
   $old = umask(022);
-  $ok = @file_put_contents($pages . '/404.html', $body) !== FALSE;
-  $ok = @file_put_contents($pages . '/archive.html', _provision_static_archive_page($site_name, date('Y-m-d'))) !== FALSE && $ok;
+  $ok = @file_put_contents($pages . '/404.html', $body) !== FALSE && @chmod($pages . '/404.html', 0644);
+  $ok = @file_put_contents($pages . '/archive.html', _provision_static_archive_page($site_name, date('Y-m-d'))) !== FALSE && @chmod($pages . '/archive.html', 0644) && $ok;
   umask($old);
   return array($ok, $own);
 }
@@ -659,6 +899,9 @@ function _provision_static_alias_reads($site_path, $live, $aliases, $docroot) {
     return $result;
   }
   $scratch = _provision_static_record($site_path) . '/ask-alias';
+  if (!provision_static_mkdir($scratch, 0700)) {
+    return $result;
+  }
   $main = provision_static_ask($live, array('/'), $scratch . '/main');
   $main_title = isset($main[0]) ? provision_static_title_of($main[0][2]) : '';
   $main_lang = isset($main[0]) ? _provision_static_lang_of($main[0][2]) : '';
@@ -676,14 +919,16 @@ function _provision_static_alias_reads($site_path, $live, $aliases, $docroot) {
       && _provision_static_lang_of($rows[0][2]) === $main_lang;
     $result[$alias] = $same ? 'same' : 'differ';
     foreach (array(1 => 'robots.txt', 2 => 'llms.txt', 3 => 'llms-full.txt') as $i => $name) {
-      if (!isset($rows[$i]) || $rows[$i][0] !== 200 || !is_file($rows[$i][2])) {
+      if (!isset($rows[$i]) || $rows[$i][0] !== 200 || !is_file($rows[$i][2]) || is_link($rows[$i][2])) {
         continue;
       }
       $main_file = $docroot . '/' . $name;
       if (is_file($main_file) && md5_file($main_file) === md5_file($rows[$i][2])) {
         continue;
       }
-      @rename($rows[$i][2], $docroot . '/' . $alias . '.' . $name);
+      if (@rename($rows[$i][2], $docroot . '/' . $alias . '.' . $name)) {
+        @chmod($docroot . '/' . $alias . '.' . $name, 0644);
+      }
     }
   }
   umask($old);
@@ -747,17 +992,32 @@ function _provision_static_check($site_path, $live, $copy_name, $copy_options, $
 
 /**
  * One line of the report: into the task log and into record/report.txt.
+ *
+ * @param string $format
+ *   The line, the task's own words, with !name placeholders.
+ * @param array $args
+ *   The placeholders' values, raw. Site text in them was cut where it was
+ *   read (_provision_static_site_text()). The task log takes each value
+ *   escaped once (_provision_static_html()), through a ! placeholder no core
+ *   escapes again; the file takes it as it is, with control characters cut.
+ *   Nothing is decoded.
  */
-function _provision_static_report_line($site_path, $text, $level = 'info') {
-  drush_log(dt('Static copy ###---### !text', array('!text' => $text)), $level);
+function _provision_static_report_line($site_path, $format, $args = array(), $level = 'info') {
+  $log = array();
+  $plain = array();
+  foreach ($args as $key => $value) {
+    $value = preg_replace('/[\x00-\x1F\x7F]/', '', (string) $value);
+    $log[$key] = _provision_static_html($value);
+    $plain[$key] = $value;
+  }
+  drush_log(dt('Static copy ###---### ' . $format, $log), $level);
   $file = _provision_static_record($site_path) . '/report.txt';
-  // dt()'s @ placeholders escape for the panel's task log; the file is
-  // plain text.
-  @file_put_contents($file, 'Static copy ###---### ' . html_entity_decode($text, ENT_QUOTES, 'UTF-8') . "\n", FILE_APPEND);
+  @file_put_contents($file, 'Static copy ###---### ' . strtr($format, $plain) . "\n", FILE_APPEND);
 }
 
 /**
- * Count the first column of a state file by a rule.
+ * Count the first column of a state file by a rule. The keys are the site's
+ * text, cut.
  */
 function _provision_static_count_rules($state, $name, $fold = '') {
   $counts = array();
@@ -766,6 +1026,7 @@ function _provision_static_count_rules($state, $name, $fold = '') {
     if ($fold !== '') {
       $key = preg_replace($fold, '$1', $key);
     }
+    $key = _provision_static_site_text($key);
     $counts[$key] = isset($counts[$key]) ? $counts[$key] + 1 : 1;
   }
   arsort($counts);
@@ -796,14 +1057,14 @@ function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fro
   foreach (array('stored', 'bytes', 'other-host-links') as $k) {
     $n[$k] = isset($tally[$k]) ? $tally[$k] : 0;
   }
-  _provision_static_report_line($site_path, dt('Run: @end after @rounds rounds, @req requests and @sec seconds@cont.', array(
-    '@end' => $fetch['end'],
-    '@rounds' => $fetch['rounds'],
-    '@req' => $fetch['requests'],
-    '@sec' => $fetch['seconds'],
-    '@cont' => $fetch['continued'] ? dt(', going on from an earlier run') : '',
-  )), $fetch['end'] === 'complete' ? 'ok' : 'warning');
-  _provision_static_report_line($site_path, dt('Stored: @n pages and files, @mb MB.', array('@n' => $n['stored'], '@mb' => round($n['bytes'] / 1048576, 1))));
+  _provision_static_report_line($site_path, 'Run: !end after !rounds rounds, !req requests and !sec seconds!cont.', array(
+    '!end' => $fetch['end'],
+    '!rounds' => $fetch['rounds'],
+    '!req' => $fetch['requests'],
+    '!sec' => $fetch['seconds'],
+    '!cont' => $fetch['continued'] ? ', going on from an earlier run' : '',
+  ), $fetch['end'] === 'complete' ? 'ok' : 'warning');
+  _provision_static_report_line($site_path, 'Stored: !n pages and files, !mb MB.', array('!n' => $n['stored'], '!mb' => round($n['bytes'] / 1048576, 1)));
   $status = array();
   foreach ($tally as $k => $v) {
     if (strpos($k, 'status:') === 0) {
@@ -811,38 +1072,54 @@ function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fro
     }
   }
   if ($status) {
-    _provision_static_report_line($site_path, dt('Answers by status: @list.', array('@list' => _provision_static_pairs($status))));
+    _provision_static_report_line($site_path, 'Answers by status: !list.', array('!list' => _provision_static_pairs($status)));
   }
   $refused = _provision_static_count_rules($state, 'refused.tsv', '/^(query):.*$/');
   if ($n['other-host-links']) {
     $refused['other-host'] = $n['other-host-links'];
   }
-  _provision_static_report_line($site_path, dt('Left out by rule: @list.', array('@list' => $refused ? _provision_static_pairs($refused) : dt('nothing'))));
+  if (!empty($tally['answer-dropped'])) {
+    $refused['answer-line'] = $tally['answer-dropped'];
+  }
+  _provision_static_report_line($site_path, 'Left out by rule: !list.', array('!list' => $refused ? _provision_static_pairs($refused) : 'nothing'));
+  // Lines the engine did not write as they were read back, and answers its
+  // own counter does not match: the site's header lines or a hand on the
+  // run's files. Nothing of them was asked, read or stored.
+  $queue_lines = isset($refused['queue-line']) ? $refused['queue-line'] : 0;
+  $unsafe = isset($refused['unsafe-name']) ? $refused['unsafe-name'] : 0;
+  if ($queue_lines || $unsafe || !empty($tally['answer-dropped'])) {
+    _provision_static_report_line($site_path, 'Dropped and not used: !q queue lines that were not the engine\'s own, !a answer lines that did not match their request, !u stored names outside the copy.', array(
+      '!q' => $queue_lines,
+      '!a' => empty($tally['answer-dropped']) ? 0 : $tally['answer-dropped'],
+      '!u' => $unsafe,
+    ), 'warning');
+  }
   $queries = array();
   foreach (provision_static_lines($state, 'refused.tsv') as $line) {
     $rule = (string) strtok($line, "\t");
     if (strpos($rule, 'query:') === 0) {
       foreach (explode(',', substr($rule, 6)) as $q) {
+        $q = _provision_static_site_text($q);
         $queries[$q] = isset($queries[$q]) ? $queries[$q] + 1 : 1;
       }
     }
   }
   if ($queries) {
     arsort($queries);
-    _provision_static_report_line($site_path, dt('Addresses with a query left out, by parameter (filtered and sorted listings): @list.', array('@list' => _provision_static_pairs($queries, 20))));
+    _provision_static_report_line($site_path, 'Addresses with a query left out, by parameter (filtered and sorted listings): !list.', array('!list' => _provision_static_pairs($queries, 20)));
   }
   foreach ($tally as $k => $v) {
     if (strpos($k, 'bound:') === 0) {
-      _provision_static_report_line($site_path, dt('Bound reached: @bound; @n links found after it were not taken.', array('@bound' => substr($k, 6), '@n' => $v)), 'warning');
+      _provision_static_report_line($site_path, 'Bound reached: !bound; !n links found after it were not taken.', array('!bound' => substr($k, 6), '!n' => $v), 'warning');
     }
   }
   $forms = _provision_static_count_rules($state, 'forms.tsv');
   if ($forms) {
-    _provision_static_report_line($site_path, dt('Forms found, by id and the number of pages holding each; they answer with the archive page: @list.', array('@list' => _provision_static_pairs($forms))), 'warning');
+    _provision_static_report_line($site_path, 'Forms found, by id and the number of pages holding each; they answer with the archive page: !list.', array('!list' => _provision_static_pairs($forms)), 'warning');
   }
   $ajax = provision_static_lines($state, 'ajax.txt');
   if ($ajax) {
-    _provision_static_report_line($site_path, dt('Pages whose scripts name the site\'s AJAX paths: @n (first: @first).', array('@n' => count($ajax), '@first' => $ajax[0])), 'warning');
+    _provision_static_report_line($site_path, 'Pages whose scripts name the site\'s AJAX paths: !n (first: !first).', array('!n' => count($ajax), '!first' => _provision_static_site_text($ajax[0])), 'warning');
   }
   // A well-known starting point the site does not have (no llms.txt, no
   // sitemap) is named apart: it is asked of every site, and its absence
@@ -853,55 +1130,55 @@ function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fro
   foreach (provision_static_lines($state, 'failed.tsv') as $line) {
     $f = explode("\t", $line);
     if (isset($f[2]) && $f[2] === 'well-known' && in_array($f[1], array('204', '403', '404', '410'), TRUE)) {
-      $absent[] = $f[0];
+      $absent[] = _provision_static_site_text($f[0]);
     }
     else {
-      $failed[] = str_replace("\t", ' ', $line);
+      $failed[] = implode(' ', array_map('_provision_static_site_text', $f));
     }
   }
   if ($absent) {
-    _provision_static_report_line($site_path, dt('Well-known files the site does not serve: @list.', array('@list' => implode(', ', $absent))));
+    _provision_static_report_line($site_path, 'Well-known files the site does not serve: !list.', array('!list' => implode(', ', $absent)));
   }
   if ($failed) {
     $shown = array_slice($failed, 0, 30);
     $more = count($failed) - count($shown);
-    _provision_static_report_line($site_path, dt('Addresses that failed: @n (address, status, the page that linked it): @list@more.', array(
-      '@n' => count($failed),
-      '@list' => implode('; ', $shown),
-      '@more' => $more > 0 ? dt('; @m more in record/copy/failed.tsv', array('@m' => $more)) : '',
-    )), 'warning');
+    _provision_static_report_line($site_path, 'Addresses that failed: !n (address, status, the page that linked it): !list!more.', array(
+      '!n' => count($failed),
+      '!list' => implode('; ', $shown),
+      '!more' => $more > 0 ? '; ' . $more . ' more in record/copy/failed.tsv' : '',
+    ), 'warning');
   }
   if ($facts['error'] === '') {
-    _provision_static_report_line($site_path, dt('Database: @n published nodes; newest content @date; @redir.', array(
-      '@n' => count($facts['nodes']),
-      '@date' => $facts['newest'] ? date('c', $facts['newest']) : '?',
-      '@redir' => $facts['redirects'] < 0 ? dt('no redirect table') : dt('@r redirects, which the copy does not carry', array('@r' => $facts['redirects'])),
-    )));
+    _provision_static_report_line($site_path, 'Database: !n published nodes; newest content !date; !redir.', array(
+      '!n' => count($facts['nodes']),
+      '!date' => $facts['newest'] ? date('c', $facts['newest']) : '?',
+      '!redir' => $facts['redirects'] < 0 ? 'no redirect table' : $facts['redirects'] . ' redirects, which the copy does not carry',
+    ));
   }
   else {
-    _provision_static_report_line($site_path, dt('Database not read (@why): the copy starts from the front page and the sitemap only.', array('@why' => $facts['error'])), 'warning');
+    _provision_static_report_line($site_path, 'Database not read (!why): the copy starts from the front page and the sitemap only.', array('!why' => _provision_static_site_text($facts['error'])), 'warning');
   }
   if (!$own_404) {
-    _provision_static_report_line($site_path, dt('The site\'s own "not found" page could not be fetched; the copy answers a missing address with a plain one.'), 'warning');
+    _provision_static_report_line($site_path, 'The site\'s own "not found" page could not be fetched; the copy answers a missing address with a plain one.', array(), 'warning');
   }
   foreach ($alias_fronts as $alias => $verdict) {
     if ($verdict === 'differ') {
-      _provision_static_report_line($site_path, dt('The alias @alias answers with a different front page; the copy holds only the main name\'s pages.', array('@alias' => $alias)), 'warning');
+      _provision_static_report_line($site_path, 'The alias !alias answers with a different front page; the copy holds only the main name\'s pages.', array('!alias' => $alias), 'warning');
     }
   }
   foreach ($check as $p => $c) {
     $what = array(
-      'p1' => dt('@count starting points asked, @missing not stored', array('@missing' => isset($c['missing']) ? $c['missing'] : 0, '@count' => isset($c['count']) ? $c['count'] : 0)),
-      'p2' => dt('links of @pages pages and style sheets lead somewhere: @n unresolved', array('@pages' => isset($c['pages']) ? $c['pages'] : 0, '@n' => isset($c['unresolved']) ? $c['unresolved'] : 0)),
-      'p3' => dt('@asked addresses answer alike at the copy and the site: @n differ', array('@asked' => isset($c['asked']) ? $c['asked'] : 0, '@n' => isset($c['differ']) ? $c['differ'] : 0)),
-      'p4' => dt('nothing outside the docroot\'s rules among @n entries: @bad found', array('@n' => isset($c['entries']) ? $c['entries'] : 0, '@bad' => isset($c['bad']) ? $c['bad'] : 0)),
+      'p1' => strtr('!count starting points asked, !missing not stored', array('!missing' => isset($c['missing']) ? $c['missing'] : 0, '!count' => isset($c['count']) ? $c['count'] : 0)),
+      'p2' => strtr('links of !pages pages and style sheets lead somewhere: !n unresolved', array('!pages' => isset($c['pages']) ? $c['pages'] : 0, '!n' => isset($c['unresolved']) ? $c['unresolved'] : 0)),
+      'p3' => strtr('!asked addresses answer alike at the copy and the site: !n differ', array('!asked' => isset($c['asked']) ? $c['asked'] : 0, '!n' => isset($c['differ']) ? $c['differ'] : 0)),
+      'p4' => strtr('nothing outside the docroot\'s rules among !n entries: !bad found', array('!n' => isset($c['entries']) ? $c['entries'] : 0, '!bad' => isset($c['bad']) ? $c['bad'] : 0)),
     );
-    _provision_static_report_line($site_path, dt('Check @p: @result, @what.', array('@p' => substr($p, 1), '@result' => $c['result'], '@what' => $what[$p])), $c['result'] === 'pass' ? 'ok' : 'warning');
+    _provision_static_report_line($site_path, 'Check !p: !result, !what.', array('!p' => substr($p, 1), '!result' => $c['result'], '!what' => $what[$p]), $c['result'] === 'pass' ? 'ok' : 'warning');
     foreach (array_slice($c['list'], 0, 10) as $item) {
-      _provision_static_report_line($site_path, dt('Check @p: @item', array('@p' => substr($p, 1), '@item' => $item)), 'notice');
+      _provision_static_report_line($site_path, 'Check !p: !item', array('!p' => substr($p, 1), '!item' => _provision_static_site_text($item)), 'notice');
     }
   }
-  _provision_static_report_line($site_path, dt('A link written with the site\'s full address leads from the copy back to the live site until the copy takes the site\'s name.'), 'notice');
+  _provision_static_report_line($site_path, 'A link written with the site\'s full address leads from the copy back to the live site until the copy takes the site\'s name.', array(), 'notice');
 }
 
 /**
@@ -916,6 +1193,18 @@ function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fro
  */
 function _provision_static_run($site_path, $copy_name) {
   _provision_static_load_engine();
+  // The copy's folders are proven at the start of every run, one that goes
+  // on from an earlier run included; a copy folder that is gone is never
+  // made again.
+  foreach (array('', '/html', '/pages', '/record') as $sub) {
+    if (!is_dir($site_path . $sub) || is_link($site_path . $sub)) {
+      return drush_set_error('PROVISION_STATIC_COPY_FAILED', dt('@path is gone or not a folder; the run stops. Delete the copy, or make it again under a new name.', array('@path' => $site_path . $sub)));
+    }
+  }
+  $why = _provision_static_chain_why($site_path, dirname(dirname($site_path)));
+  if ($why !== '') {
+    return drush_set_error('PROVISION_STATIC_UNTRUSTED', dt('Refused: @why.', array('@why' => $why)));
+  }
   $record = _provision_static_record($site_path);
   $state = $record . '/state';
   $html = $site_path . '/html';

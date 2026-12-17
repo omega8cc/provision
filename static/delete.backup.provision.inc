@@ -5,6 +5,15 @@
  */
 
 /**
+ * Implements drush_hook_COMMAND_validate().
+ */
+function drush_provision_static_provision_backup_delete_validate() {
+  if (!_provision_static_guard()) {
+    return FALSE;
+  }
+}
+
+/**
  * Implements drush_hook_provision_backup_delete().
  */
 function drush_provision_static_provision_backup_delete($backup) {

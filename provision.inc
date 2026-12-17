@@ -274,6 +274,11 @@ function provision_platform_is_grav($context = NULL) {
  * index.php and NO root core/, so no Drupal, Backdrop, Grav or Textpattern
  * tree is ever taken for one, whatever file is put into it.
  *
+ * A cheap test of what a folder is for, as the Drupal layer's guards need,
+ * never of whether it is safe to write into: every static task proves the
+ * platform by its path, and its copy's folders, before it writes
+ * (_provision_static_platform_why() and _provision_static_chain_why()).
+ *
  * @param $context
  *   A codebase root path (string), or a Provision context whose ->root is the
  *   platform root. Defaults to the active d().

@@ -11,6 +11,9 @@ function drush_provision_static_provision_enable_validate() {
   if (!provision_platform_is_static(d())) {
     return;
   }
+  if (!_provision_static_guard()) {
+    return FALSE;
+  }
   if (d()->type == 'site') {
     d()->site_enabled = TRUE;
   }

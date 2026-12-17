@@ -28,6 +28,9 @@ function drush_provision_static_rename_validate($new_name = NULL) {
   if (d()->type !== 'site' || !provision_platform_is_static(d())) {
     return drush_set_error('PROVISION_STATIC_RENAME_FAILED', dt('provision-static-rename runs on a static copy.'));
   }
+  if (!_provision_static_guard()) {
+    return FALSE;
+  }
   if (!d()->site_enabled) {
     return drush_set_error('PROVISION_STATIC_RENAME_FAILED', dt('This copy is disabled; enable it first.'));
   }
@@ -39,6 +42,9 @@ function drush_provision_static_rename_validate($new_name = NULL) {
     return drush_set_error('PROVISION_STATIC_RENAME_FAILED', dt('No new name given.'));
   }
   $new_uri = strtolower(ltrim($new_name, '@'));
+  if (_provision_static_host_name($new_uri) === '') {
+    return drush_set_error('PROVISION_STATIC_RENAME_FAILED', dt('The name @uri is not a plausible domain name.', array('@uri' => $new_uri)));
+  }
   if ($new_uri !== strtolower($meta['source_uri'])) {
     return drush_set_error('PROVISION_STATIC_RENAME_FAILED', dt('A static copy takes only the name of the site it was made from, @uri.', array('@uri' => $meta['source_uri'])));
   }
@@ -48,7 +54,7 @@ function drush_provision_static_rename_validate($new_name = NULL) {
   if ($new_uri === 'hostmaster' || $new_uri === strtolower(d('@hostmaster')->uri)) {
     return drush_set_error('PROVISION_STATIC_RENAME_FAILED', dt('Refusing to take the hosting front-end\'s name.'));
   }
-  if (file_exists(d()->root . '/sites/' . $new_uri)) {
+  if (file_exists(d()->root . '/sites/' . $new_uri) || is_link(d()->root . '/sites/' . $new_uri)) {
     return drush_set_error('PROVISION_STATIC_RENAME_FAILED', dt('sites/@uri already exists on the static copies platform.', array('@uri' => $new_uri)));
   }
   if (!provision_refuse_cms_on_subdir_parent(d()->platform->web_server, $new_uri, 'static copy')) {

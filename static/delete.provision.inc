@@ -14,7 +14,13 @@
  * Implements drush_hook_provision_delete_validate().
  */
 function drush_provision_static_provision_delete_validate() {
-  if (!provision_platform_is_static(d()) || d()->type !== 'platform') {
+  if (!provision_platform_is_static(d())) {
+    return;
+  }
+  if (!_provision_static_guard()) {
+    return FALSE;
+  }
+  if (d()->type !== 'platform') {
     return;
   }
   if (_provision_platform_twin() !== FALSE || drush_get_option('force', FALSE)) {
