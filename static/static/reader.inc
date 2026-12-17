@@ -517,6 +517,23 @@ function provision_static_sitemap_links($body, $ctype, $max = PROVISION_STATIC_S
  *   quote, an unquoted one to a blank, ">" or NUL. A NUL, ">" or "/>"
  *   between attributes ends the tag.
  *
+ * The text of a script or style element is left out where both lines read it
+ * as text: from its start tag's end to the first "</script" or "</style" (any
+ * case), or to an earlier place where libxml 2.9 ends it, an end tag of an
+ * element it may hold open or a start tag that closes the element, its name
+ * read to its first "." (_provision_static_raw_end()). Whether a "<script"
+ * opens text depends on each line's state before it (in a comment, an
+ * attribute value or a textarea it opens nothing), so a skip starts only
+ * while both lines are known to be in their data state: from the page's
+ * start, through the constructs both read alike
+ * (_provision_static_data_upto()), start tags both end at the same ">" with
+ * the same name (of at most 1000 names in all), a title whose first "<"
+ * begins "</title>", and a skipped text both lines end at the same
+ * "</script>" or "</style>", holding no "<!--". Any other construct, a start
+ * tag the two lines end at different bytes, a script or style start with "/"
+ * before its ">", a text ended anywhere else, or a NUL anywhere on the page
+ * ends the skips for the rest of the page, which is then read in full.
+ *
  * The time is linear in the page's length. A reading that comes to a place
  * another reading of the same line passed in the same state (between
  * attributes, or where a quoted value opens) takes the rest of its count
@@ -541,12 +558,24 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
   $nc = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:_.-';
   $m5 = array();
   $m29 = array();
+  // Where each reading from a memorised place ends its tag (-1: not at a
+  // ">"), kept beside the count.
+  $x5 = array();
+  $x29 = array();
   $keep = 65536;
   $tag_from = -1;
   $tag_end = -1;
   $skip_from = -1;
   $skip_end = -1;
   $most = 0;
+  // Both lines are in their data state at $data_at while $data holds.
+  $data = (strpos($html, "\0") === FALSE);
+  $data_at = 0;
+  $comment_at = -1;
+  // Every name libxml 2.9 may hold open while $data holds: those it implies
+  // and those of the start tags read since the page's start (a script, style
+  // or title closes at its own end tag). Past 1000 names the skips end.
+  $open = array('html' => TRUE, 'head' => TRUE, 'body' => TRUE, 'p' => TRUE);
   $lt = -1;
   while (($lt = strpos($html, '<', $lt + 1)) !== FALSE) {
     $s = $lt + 1;
@@ -573,6 +602,7 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
       $tag_end = $i;
     }
     $n = 0;
+    $end5 = -1;
     $keys = array();
     $before = array();
     $site = 0;
@@ -580,6 +610,7 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
       $k = $i * 4 + 3;
       if (isset($m5[$k])) {
         $n += $m5[$k];
+        $end5 = $x5[$k];
         break;
       }
       if ($i > $next && (++$site <= 4096 || ($site & 63) === 0)) {
@@ -590,6 +621,7 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
         $i += strspn($html, $w5 . '/', $i);
       }
       if ($i >= $len || $html[$i] === '>') {
+        $end5 = ($i < $len) ? $i : -1;
         break;
       }
       if (++$n > $limit) {
@@ -616,6 +648,7 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
         $k = $i * 4 + 1;
         if (isset($m5[$k])) {
           $n += $m5[$k];
+          $end5 = $x5[$k];
           break;
         }
         if ($i > $next && (++$site <= 4096 || ($site & 63) === 0)) {
@@ -635,6 +668,7 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
     }
     foreach ($keys as $x => $k) {
       $m5[$k] = $n - $before[$x];
+      $x5[$k] = $end5;
     }
     if ($n > $most) {
       $most = $n;
@@ -644,6 +678,7 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
     // libxml 2.9.
     $i = $s + strspn($html, $nc, $s, 100);
     $n = 0;
+    $end29 = -1;
     $keys = array();
     $before = array();
     $site = 0;
@@ -651,6 +686,7 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
       $k = $i * 4 + 3;
       if (isset($m29[$k])) {
         $n += $m29[$k];
+        $end29 = $x29[$k];
         break;
       }
       if ($i > $next && (++$site <= 4096 || ($site & 63) === 0)) {
@@ -664,7 +700,15 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
         break;
       }
       $c = $html[$i];
-      if ($c === '>' || $c === "\0" || ($c === '/' && $i + 1 < $len && $html[$i + 1] === '>')) {
+      if ($c === '>') {
+        $end29 = $i;
+        break;
+      }
+      if ($c === "\0") {
+        break;
+      }
+      if ($c === '/' && $i + 1 < $len && $html[$i + 1] === '>') {
+        $end29 = $i + 1;
         break;
       }
       if (!(($c >= 'a' && $c <= 'z') || ($c >= 'A' && $c <= 'Z') || $c === '_' || $c === ':' || $c === '.')) {
@@ -711,6 +755,7 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
         $k = $i * 4 + 1;
         if (isset($m29[$k])) {
           $n += $m29[$k];
+          $end29 = $x29[$k];
           break;
         }
         if ($i > $next && (++$site <= 4096 || ($site & 63) === 0)) {
@@ -733,37 +778,236 @@ function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX,
     }
     foreach ($keys as $x => $k) {
       $m29[$k] = $n - $before[$x];
+      $x29[$k] = $end29;
     }
     if ($n > $most) {
       $most = $n;
     }
     $work += $i - $s;
 
+    // Where both lines are in their data state, this start is a tag on both:
+    // the first "<" at or past $data_at.
+    $jump = -1;
+    if ($data && $lt >= $data_at) {
+      $data = _provision_static_data_upto($html, $data_at, $lt);
+    }
+    if ($data && $lt >= $data_at) {
+      $name = strtolower(substr($html, $s, $tag_end - $s));
+      if ($end5 < 0 || $end5 !== $end29 || $name !== strtolower(substr($html, $s, strspn($html, $nc, $s, 100)))) {
+        $data = FALSE;
+      }
+      elseif (($name === 'script' || $name === 'style') && $html[$end5 - 1] !== '/') {
+        // Both lines read on as text to the page's end, or at least to the
+        // place _provision_static_raw_end() gives.
+        $end = _provision_static_raw_end($html, $end5 + 1, $name, $open, $nc);
+        if ($end === FALSE) {
+          return $most;
+        }
+        list($close, $both) = $end;
+        if ($comment_at !== FALSE && $comment_at <= $end5) {
+          $comment_at = strpos($html, '<!--', $end5 + 1);
+        }
+        // Both lines are in their data state past the element's end only if
+        // both end it there with "</script>" or "</style>" and the text
+        // holds no "<!--".
+        $after = $close + 2 + strlen($name);
+        if ($both && $after < $len && $html[$after] === '>' && ($comment_at === FALSE || $comment_at > $close)) {
+          $data_at = $after + 1;
+        }
+        else {
+          $data = FALSE;
+        }
+        // The next start read is the first at or past that place.
+        $jump = $close - 1;
+      }
+      elseif ($name === 'title' && $html[$end5 - 1] !== '/') {
+        $close = strpos($html, '<', $end5 + 1);
+        if ($close !== FALSE && strcasecmp(substr($html, $close, 8), '</title>') === 0) {
+          $data_at = $close + 8;
+        }
+        else {
+          $data = FALSE;
+        }
+      }
+      elseif (in_array($name, array('script', 'style', 'title', 'textarea', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext', 'template'), TRUE)) {
+        $data = FALSE;
+      }
+      elseif (!isset($open[$name]) && count($open) >= 1000) {
+        $data = FALSE;
+        $open = array();
+      }
+      else {
+        $open[$name] = TRUE;
+        $data_at = $end5 + 1;
+      }
+    }
+
     if ($work > $budget) {
       return $limit + 1;
     }
     if (count($m5) + count($m29) > $keep) {
-      $keep = _provision_static_attrs_trim($m5, $m29, $s * 4);
+      $keep = _provision_static_attrs_trim($m5, $m29, $x5, $x29, $s * 4);
+    }
+    if ($jump >= 0) {
+      $lt = $jump;
     }
   }
   return $most;
 }
 
 /**
- * Cut the two readings' memories to the places a later start can reach, at
- * or past key $from; to none when more than 131072 are left.
+ * Moves $at, a place where both libxml lines are in their data state, past
+ * each construct that starts before $upto and that both lines read alike to
+ * the same end:
+ * - a "<" followed by a blank or a digit (text);
+ * - an end tag, "</" and a letter, with no quote or "<" before its first ">";
+ * - a comment, "<!--" to its first "-->", whose text does not start with ">"
+ *   or "->" and holds no "--!>";
+ * - a doctype, "<!DOCTYPE" in any case, whose text to its first ">" holds no
+ *   "<", no "'" and an even number of '"'.
+ *
+ * @return bool
+ *   FALSE at the first other construct: the place is then not known.
+ */
+function _provision_static_data_upto($html, &$at, $upto) {
+  $len = strlen($html);
+  while (($p = strpos($html, '<', $at)) !== FALSE && $p < $upto) {
+    $c = ($p + 1 < $len) ? $html[$p + 1] : '';
+    if ($c === ' ' || $c === "\t" || $c === "\n" || $c === "\r" || ($c >= '0' && $c <= '9')) {
+      $at = $p + 1;
+      continue;
+    }
+    $d = ($p + 2 < $len) ? $html[$p + 2] : '';
+    if ($c === '/' && (($d >= 'a' && $d <= 'z') || ($d >= 'A' && $d <= 'Z'))) {
+      $e = strpos($html, '>', $p + 2);
+      if ($e === FALSE || strcspn($html, "\"'<", $p + 2, $e - $p - 2) < $e - $p - 2) {
+        return FALSE;
+      }
+      $at = $e + 1;
+      continue;
+    }
+    if ($c === '!' && substr($html, $p, 4) === '<!--') {
+      $e = strpos($html, '-->', $p + 4);
+      if ($e === FALSE) {
+        return FALSE;
+      }
+      $text = substr($html, $p + 4, $e - $p - 4);
+      if (($text !== '' && ($text[0] === '>' || strncmp($text, '->', 2) === 0)) || strpos($text, '--!>') !== FALSE) {
+        return FALSE;
+      }
+      $at = $e + 3;
+      continue;
+    }
+    if ($c === '!' && strcasecmp(substr($html, $p + 2, 7), 'DOCTYPE') === 0) {
+      $e = strpos($html, '>', $p + 9);
+      if ($e === FALSE) {
+        return FALSE;
+      }
+      $text = substr($html, $p + 9, $e - $p - 9);
+      if (strpbrk($text, "<'") !== FALSE || substr_count($text, '"') % 2) {
+        return FALSE;
+      }
+      $at = $e + 1;
+      continue;
+    }
+    return FALSE;
+  }
+  return TRUE;
+}
+
+/**
+ * Where the text of a script or style element named $name, from $from, ends
+ * at the earliest on either libxml line.
+ *
+ * libxml 2.14 and newer end it at the first "</" followed by $name in any
+ * case. libxml 2.9 reads on from $from, and at each place it reads on:
+ * - "</" and a name: its own name, or that of an element it may hold open
+ *   ($open), ends the text; any other end tag it passes over to its first
+ *   ">", and reads on from there;
+ * - "</" and no name: it drops the two bytes and reads on after them;
+ * - a start tag that closes a script or a style element (noscript, body,
+ *   frameset; its name read to its first ".") ends the text;
+ * - anything else is text to the next "</" and a letter, where it reads on.
+ *
+ * @return array|false
+ *   FALSE where neither line ends it: both read text to the page's end. Else
+ *   the place it ends, and whether both lines end it there, with an end tag
+ *   of its own name.
+ */
+function _provision_static_raw_end($html, $from, $name, $open, $nc) {
+  $len = strlen($html);
+  $n = strlen($name);
+  $end = $from;
+  while (($end = strpos($html, '</', $end)) !== FALSE && strncasecmp((string) substr($html, $end + 2, $n), $name, $n) !== 0) {
+    $end++;
+  }
+  $closes = array('noscript' => TRUE, 'body' => TRUE, 'frameset' => TRUE);
+  // libxml 2.9 reads a closer's name to its first ".", unlike a tag's name.
+  $cn = str_replace('.', '', $nc);
+  $at = $from;
+  while ($end === FALSE || $at <= $end) {
+    // Where libxml 2.9 reads on, "</" is read as an end tag whatever follows
+    // it: one whose name starts with "_", ":" or "." is passed over to its
+    // first ">", and "</" with no name is dropped. It reads on again there.
+    $d = ($at + 2 < $len && $html[$at] === '<' && $html[$at + 1] === '/') ? $html[$at + 2] : 'a';
+    if (!(($d >= 'a' && $d <= 'z') || ($d >= 'A' && $d <= 'Z'))) {
+      if ($d === '_' || $d === ':' || $d === '.') {
+        $at = strpos($html, '>', $at + 2);
+        if ($at === FALSE) {
+          break;
+        }
+        $at++;
+      }
+      else {
+        $at += 2;
+      }
+      continue;
+    }
+    if ($at + 1 < $len && $html[$at] === '<' && isset($closes[strtolower(substr($html, $at + 1, strspn($html, $cn, $at + 1, 100)))])) {
+      return array($at, FALSE);
+    }
+    $c = $at;
+    while (($c = strpos($html, '</', $c)) !== FALSE) {
+      $d = ($c + 2 < $len) ? $html[$c + 2] : '';
+      if (($d >= 'a' && $d <= 'z') || ($d >= 'A' && $d <= 'Z')) {
+        break;
+      }
+      $c++;
+    }
+    if ($c === FALSE || ($end !== FALSE && $c > $end)) {
+      break;
+    }
+    $tag = strtolower(substr($html, $c + 2, strspn($html, $nc, $c + 2, 100)));
+    if ($tag === $name || isset($open[$tag])) {
+      return array($c, $c === $end && $tag === $name);
+    }
+    $at = strpos($html, '>', $c);
+    if ($at === FALSE) {
+      break;
+    }
+    $at++;
+  }
+  return ($end === FALSE) ? FALSE : array($end, FALSE);
+}
+
+/**
+ * Cut the two readings' memories, and the tag ends kept beside them, to the
+ * places a later start can reach, at or past key $from; to none when more
+ * than 131072 are left.
  *
  * @return int
  *   How many places they may hold before the next cut: twice what is left,
  *   at least 65536.
  */
-function _provision_static_attrs_trim(&$m5, &$m29, $from) {
+function _provision_static_attrs_trim(&$m5, &$m29, &$x5, &$x29, $from) {
   $m5 = _provision_static_attrs_from($m5, $from);
   $m29 = _provision_static_attrs_from($m29, $from);
   if (count($m5) + count($m29) > 131072) {
     $m5 = array();
     $m29 = array();
   }
+  $x5 = array_intersect_key($x5, $m5);
+  $x29 = array_intersect_key($x29, $m29);
   return max(65536, 2 * (count($m5) + count($m29)));
 }
 
