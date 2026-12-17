@@ -24,6 +24,41 @@
  */
 
 /**
+ * The fixed limits of the reader, the same on every host, each named in the
+ * report when a run reaches it:
+ *   - no link is read from a page or style sheet larger than
+ *     PROVISION_STATIC_PAGE_MAX (the file is stored);
+ *   - at most PROVISION_STATIC_LINKS_MAX links are taken from one page or
+ *     style sheet, at most as many forms counted on one page and as many
+ *     candidates read from one srcset list;
+ *   - a sitemap or robots file is read up to PROVISION_STATIC_SITEMAP_MAX
+ *     bytes and PROVISION_STATIC_SITEMAP_LINKS addresses, the sitemap
+ *     protocol's own limits;
+ *   - an address of more than PROVISION_STATIC_MAX_DEPTH path segments, as
+ *     stored, is refused (too-deep): each segment is a folder of the copy;
+ *   - no link is read from a page with an element of more than
+ *     PROVISION_STATIC_ATTRS_MAX attributes (the file is stored): the HTML
+ *     parser checks each attribute against the ones before it, a time that
+ *     grows with the square of their number.
+ */
+define('PROVISION_STATIC_PAGE_MAX', 8388608);
+define('PROVISION_STATIC_LINKS_MAX', 20000);
+define('PROVISION_STATIC_SITEMAP_MAX', 52428800);
+define('PROVISION_STATIC_SITEMAP_LINKS', 50000);
+define('PROVISION_STATIC_MAX_DEPTH', 40);
+define('PROVISION_STATIC_ATTRS_MAX', 1000);
+
+/**
+ * The options a page is parsed with: libxml's HTML_PARSE_IGNORE_ENC. The
+ * page is read as the UTF-8 its prefix names, and a charset the page itself
+ * declares is not taken: libxml 2.9 would decode the rest of the page anew
+ * from that point, and a charset such as UTF-7 or UTF-16 reads tags from
+ * bytes that hold no "<", so the parser would not read what the attribute
+ * count read. libxml 2.14 and newer already keep the prefix's UTF-8.
+ */
+define('PROVISION_STATIC_HTML_OPTIONS', 0x200000);
+
+/**
  * File extensions taken as files, not pages: a query on one is kept on the
  * request and dropped from the stored name.
  */
@@ -203,6 +238,10 @@ function provision_static_rule($abs, $raw, $conf) {
   if (strlen($path) + strlen($query) + 1 > $conf['max_len']) {
     return array(FALSE, 'too-long');
   }
+  // Counted as stored: an encoded slash is a folder there too.
+  if (count(explode('/', trim(rawurldecode($path), '/'))) > PROVISION_STATIC_MAX_DEPTH) {
+    return array(FALSE, 'too-deep');
+  }
   $seen = array();
   foreach (explode('/', trim($path, '/')) as $s) {
     if (strlen($s) > $conf['max_seg']) {
@@ -349,20 +388,47 @@ function provision_static_served_names($key) {
 
 /**
  * The links of a style sheet: url() and @import.
+ *
+ * A url() or an @import is found by a plain search and its pattern tried
+ * only where it starts: searched for by the pattern alone, the time grows
+ * with the text on each call where there is no pattern compiler. No further
+ * than $max + 1 links: a caller that gets more than $max knows the limit
+ * was reached.
  */
-function provision_static_css_links($css) {
+function provision_static_css_links($css, $max = PROVISION_STATIC_LINKS_MAX) {
   $out = array();
-  if (preg_match_all('/url\(\s*([\'"]?)([^\'")]+)\1\s*\)/i', $css, $m)) {
-    foreach ($m[2] as $u) {
-      if (strncasecmp($u, 'data:', 5) !== 0) {
-        $out[] = array($u, 'css-url');
-      }
+  $css = (string) $css;
+  // A lowered copy searched by strpos(): stripos() from an offset copies the
+  // whole text on each call in older PHP.
+  $lc = strtolower($css);
+  $at = 0;
+  while (count($out) <= $max && ($p = strpos($lc, 'url(', $at)) !== FALSE) {
+    $at = $p + 4;
+    if (!preg_match('/\Gurl\(\s*(?:"([^"]*)"|\'([^\']*)\'|([^\'"()\s]+))\s*\)/i', $css, $m, PREG_OFFSET_CAPTURE, $p)) {
+      continue;
+    }
+    $at = $p + strlen($m[0][0]);
+    if (isset($m[3]) && $m[3][1] >= 0) {
+      $u = $m[3][0];
+    }
+    elseif (isset($m[2]) && $m[2][1] >= 0) {
+      $u = $m[2][0];
+    }
+    else {
+      $u = $m[1][0];
+    }
+    if ($u !== '' && strncasecmp($u, 'data:', 5) !== 0) {
+      $out[] = array($u, 'css-url');
     }
   }
-  if (preg_match_all('/@import\s+([\'"])([^\'"]+)\1/i', $css, $m)) {
-    foreach ($m[2] as $u) {
-      $out[] = array($u, 'css-import');
+  $at = 0;
+  while (count($out) <= $max && ($p = strpos($lc, '@import', $at)) !== FALSE) {
+    $at = $p + 7;
+    if (!preg_match('/\G@import\s+([\'"])([^\'"]+)\1/i', $css, $m, PREG_OFFSET_CAPTURE, $p)) {
+      continue;
     }
+    $at = $p + strlen($m[0][0]);
+    $out[] = array($m[2][0], 'css-import');
   }
   return $out;
 }
@@ -370,10 +436,17 @@ function provision_static_css_links($css) {
 /**
  * The addresses of a srcset value.
  */
-function provision_static_srcset($v) {
+function provision_static_srcset($v, $max = PROVISION_STATIC_LINKS_MAX) {
   $out = array();
-  foreach (preg_split('/,\s+/', trim((string) $v)) as $part) {
-    $u = preg_split('/\s+/', trim($part));
+  $max = max(0, (int) $max);
+  // At most $max + 1 candidates are split off: the rest of a long list stays
+  // in the last piece, which is dropped unread.
+  $parts = preg_split('/,\s+/', trim((string) $v), $max + 2);
+  if (count($parts) > $max + 1) {
+    array_pop($parts);
+  }
+  foreach ($parts as $part) {
+    $u = preg_split('/\s+/', trim($part), 2);
     if ($u[0] !== '') {
       $out[] = $u[0];
     }
@@ -383,22 +456,352 @@ function provision_static_srcset($v) {
 
 /**
  * The addresses a sitemap, a sitemap index or a robots file names.
+ *
+ * Read one match at a time, no further than $max + 1 addresses: a caller
+ * that gets more than $max knows the limit was reached.
  */
-function provision_static_sitemap_links($body, $ctype) {
+function provision_static_sitemap_links($body, $ctype, $max = PROVISION_STATIC_SITEMAP_LINKS) {
   $out = array();
+  $body = (string) $body;
   if (stripos($ctype, 'xml') !== FALSE
-    && (strpos($body, '<urlset') !== FALSE || strpos($body, '<sitemapindex') !== FALSE)
-    && preg_match_all('#<loc>\s*([^<\s]+)\s*</loc>#i', $body, $m)) {
-    foreach ($m[1] as $u) {
-      $out[] = array(html_entity_decode($u, ENT_QUOTES, 'UTF-8'), 'sitemap');
+    && (strpos($body, '<urlset') !== FALSE || strpos($body, '<sitemapindex') !== FALSE)) {
+    $at = 0;
+    while (count($out) <= $max && preg_match('#<loc>\s*([^<\s]+)\s*</loc>#i', $body, $m, PREG_OFFSET_CAPTURE, $at)) {
+      $at = $m[0][1] + strlen($m[0][0]);
+      $out[] = array(html_entity_decode($m[1][0], ENT_QUOTES, 'UTF-8'), 'sitemap');
     }
   }
-  if (stripos($ctype, 'text/plain') === 0 && preg_match_all('/^\s*Sitemap:\s*(\S+)/mi', $body, $m)) {
-    foreach ($m[1] as $u) {
-      $out[] = array($u, 'sitemap');
+  if (stripos($ctype, 'text/plain') === 0) {
+    // Blanks within the line only: a pattern that spans line ends costs time
+    // square in a file of empty lines.
+    $at = 0;
+    while (count($out) <= $max && preg_match('/^[ \t]*Sitemap:[ \t]*(\S+)/mi', $body, $m, PREG_OFFSET_CAPTURE, $at)) {
+      $at = $m[0][1] + strlen($m[0][0]);
+      $out[] = array($m[1][0], 'sitemap');
     }
   }
   return $out;
+}
+
+/**
+ * The most attributes one start tag of a page holds, counted no further than
+ * $limit + 1.
+ *
+ * The count is never lower than the parser's. Every "<" followed by a letter
+ * starts a tag, in script, style and comment text too, and each start is
+ * read on its own: a quoted value read from one start never hides a later
+ * one. Each start is read as each libxml line reads a start tag, and the
+ * larger count is taken:
+ * - libxml 2.14 and newer (the HTML5 tokenizer): blanks are space, tab, LF,
+ *   FF and CR. The tag's name runs to a blank, "/" or ">"; between
+ *   attributes blanks and "/" are skipped; a name takes its first character
+ *   whatever it is, then runs to a blank, "/", "=" or ">"; a value is quoted
+ *   only when its first character after "=" and blanks is a quote, and then
+ *   runs to the same quote; an unquoted one runs to a blank or ">". A NUL is
+ *   an ordinary character.
+ * - libxml 2.9: blanks are space, tab, LF and CR. A name is letters, digits
+ *   and ":_.-", starting with a letter or ":_.", and at most 100 of them:
+ *   the tag's name and each attribute's is the first 100 of its run, and the
+ *   rest of a longer run is read again as what follows a name, a name when
+ *   it starts as one and skipped text when not. Text that starts no name is
+ *   skipped to a blank, ">", "/>" or NUL. After a name whose run ended,
+ *   blanks, then "=" and blanks give a value: a quoted one runs to the same
+ *   quote, an unquoted one to a blank, ">" or NUL. A NUL, ">" or "/>"
+ *   between attributes ends the tag.
+ *
+ * The time is linear in the page's length. A reading that comes to a place
+ * another reading of the same line passed in the same state (between
+ * attributes, or where a quoted value opens) takes the rest of its count
+ * from there: each line's memory holds, by place * 4 plus the state (3, 1),
+ * the count from there to the tag's end. A later start lies past the next
+ * "<", so only places past it are kept: every place for a reading's first
+ * 4096, then one in 64, and the memory is cleared when it holds more than
+ * 131072 places that can still be reached. The two runs many starts can
+ * share (a tag's name in the first reading, skipped text in the second) are
+ * measured once. A page that would take more work to count than
+ * $most_work, in bytes read, is counted as over the limit; by default that
+ * is 32 readings of the page and 1 MiB.
+ */
+function provision_static_attrs_most($html, $limit = PROVISION_STATIC_ATTRS_MAX, $most_work = NULL) {
+  $html = (string) $html;
+  $len = strlen($html);
+  $limit = max(0, (int) $limit);
+  $budget = ($most_work === NULL) ? 32 * $len + 1048576 : (int) $most_work;
+  $work = 0;
+  $w5 = " \t\n\f\r";
+  $w29 = " \t\n\r";
+  $nc = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:_.-';
+  $m5 = array();
+  $m29 = array();
+  $keep = 65536;
+  $tag_from = -1;
+  $tag_end = -1;
+  $skip_from = -1;
+  $skip_end = -1;
+  $most = 0;
+  $lt = -1;
+  while (($lt = strpos($html, '<', $lt + 1)) !== FALSE) {
+    $s = $lt + 1;
+    if ($s >= $len) {
+      break;
+    }
+    $c = $html[$s];
+    if (!(($c >= 'a' && $c <= 'z') || ($c >= 'A' && $c <= 'Z'))) {
+      continue;
+    }
+    $next = strpos($html, '<', $s);
+    if ($next === FALSE) {
+      $next = $len;
+    }
+
+    // libxml 2.14 and newer.
+    if ($s >= $tag_from && $s <= $tag_end) {
+      $i = $tag_end;
+      $work -= $tag_end - $s;
+    }
+    else {
+      $i = $s + strcspn($html, $w5 . '/>', $s);
+      $tag_from = $s;
+      $tag_end = $i;
+    }
+    $n = 0;
+    $keys = array();
+    $before = array();
+    $site = 0;
+    while (TRUE) {
+      $k = $i * 4 + 3;
+      if (isset($m5[$k])) {
+        $n += $m5[$k];
+        break;
+      }
+      if ($i > $next && (++$site <= 4096 || ($site & 63) === 0)) {
+        $keys[] = $k;
+        $before[] = $n;
+      }
+      if ($i < $len) {
+        $i += strspn($html, $w5 . '/', $i);
+      }
+      if ($i >= $len || $html[$i] === '>') {
+        break;
+      }
+      if (++$n > $limit) {
+        return $n;
+      }
+      $i++;
+      if ($i < $len) {
+        $i += strcspn($html, $w5 . '/=>', $i);
+      }
+      $j = ($i < $len) ? $i + strspn($html, $w5, $i) : $len;
+      if ($j >= $len || $html[$j] !== '=') {
+        $i = $j;
+        continue;
+      }
+      $i = $j + 1;
+      if ($i < $len) {
+        $i += strspn($html, $w5, $i);
+      }
+      if ($i >= $len) {
+        break;
+      }
+      $q = $html[$i];
+      if ($q === '"' || $q === "'") {
+        $k = $i * 4 + 1;
+        if (isset($m5[$k])) {
+          $n += $m5[$k];
+          break;
+        }
+        if ($i > $next && (++$site <= 4096 || ($site & 63) === 0)) {
+          $keys[] = $k;
+          $before[] = $n;
+        }
+        $e = strpos($html, $q, $i + 1);
+        if ($e === FALSE) {
+          $i = $len;
+          break;
+        }
+        $i = $e + 1;
+      }
+      elseif ($q !== '>') {
+        $i += strcspn($html, $w5 . '>', $i);
+      }
+    }
+    foreach ($keys as $x => $k) {
+      $m5[$k] = $n - $before[$x];
+    }
+    if ($n > $most) {
+      $most = $n;
+    }
+    $work += $i - $s;
+
+    // libxml 2.9.
+    $i = $s + strspn($html, $nc, $s, 100);
+    $n = 0;
+    $keys = array();
+    $before = array();
+    $site = 0;
+    while ($n <= $limit) {
+      $k = $i * 4 + 3;
+      if (isset($m29[$k])) {
+        $n += $m29[$k];
+        break;
+      }
+      if ($i > $next && (++$site <= 4096 || ($site & 63) === 0)) {
+        $keys[] = $k;
+        $before[] = $n;
+      }
+      if ($i < $len) {
+        $i += strspn($html, $w29, $i);
+      }
+      if ($i >= $len) {
+        break;
+      }
+      $c = $html[$i];
+      if ($c === '>' || $c === "\0" || ($c === '/' && $i + 1 < $len && $html[$i + 1] === '>')) {
+        break;
+      }
+      if (!(($c >= 'a' && $c <= 'z') || ($c >= 'A' && $c <= 'Z') || $c === '_' || $c === ':' || $c === '.')) {
+        // Skipped to a blank, ">", NUL or "/>": no ">" lies before the first
+        // blank, ">" or NUL, so a "/>" can only end there.
+        if ($i >= $skip_from && $i <= $skip_end) {
+          $work -= $skip_end - $i;
+          $i = $skip_end;
+          continue;
+        }
+        $skip_from = $i;
+        $i += strcspn($html, $w29 . ">\0", $i);
+        if ($i < $len && $html[$i] === '>' && $html[$i - 1] === '/') {
+          $i--;
+        }
+        $skip_end = $i;
+        continue;
+      }
+      $e = $i + strspn($html, $nc, $i, 101);
+      $n++;
+      if ($n > $limit) {
+        break;
+      }
+      if ($e - $i > 100) {
+        // The run goes on past this name's 100 characters: no value here,
+        // the rest is read from the top.
+        $i += 100;
+        continue;
+      }
+      $j = ($e < $len) ? $e + strspn($html, $w29, $e) : $len;
+      if ($j >= $len || $html[$j] !== '=') {
+        $i = $j;
+        continue;
+      }
+      $i = $j + 1;
+      if ($i < $len) {
+        $i += strspn($html, $w29, $i);
+      }
+      if ($i >= $len) {
+        break;
+      }
+      $q = $html[$i];
+      if ($q === '"' || $q === "'") {
+        $k = $i * 4 + 1;
+        if (isset($m29[$k])) {
+          $n += $m29[$k];
+          break;
+        }
+        if ($i > $next && (++$site <= 4096 || ($site & 63) === 0)) {
+          $keys[] = $k;
+          $before[] = $n;
+        }
+        $e = ($i + 1 < $len) ? $i + 1 + strcspn($html, $q . "\0", $i + 1) : $len;
+        if ($e >= $len || $html[$e] === "\0") {
+          $i = $e;
+          break;
+        }
+        $i = $e + 1;
+      }
+      else {
+        $i += strcspn($html, $w29 . ">\0", $i);
+      }
+    }
+    if ($n > $limit) {
+      return $n;
+    }
+    foreach ($keys as $x => $k) {
+      $m29[$k] = $n - $before[$x];
+    }
+    if ($n > $most) {
+      $most = $n;
+    }
+    $work += $i - $s;
+
+    if ($work > $budget) {
+      return $limit + 1;
+    }
+    if (count($m5) + count($m29) > $keep) {
+      $keep = _provision_static_attrs_trim($m5, $m29, $s * 4);
+    }
+  }
+  return $most;
+}
+
+/**
+ * Cut the two readings' memories to the places a later start can reach, at
+ * or past key $from; to none when more than 131072 are left.
+ *
+ * @return int
+ *   How many places they may hold before the next cut: twice what is left,
+ *   at least 65536.
+ */
+function _provision_static_attrs_trim(&$m5, &$m29, $from) {
+  $m5 = _provision_static_attrs_from($m5, $from);
+  $m29 = _provision_static_attrs_from($m29, $from);
+  if (count($m5) + count($m29) > 131072) {
+    $m5 = array();
+    $m29 = array();
+  }
+  return max(65536, 2 * (count($m5) + count($m29)));
+}
+
+/**
+ * The entries of a reading's memory at or past a key.
+ */
+function _provision_static_attrs_from($memo, $from) {
+  $out = array();
+  foreach ($memo as $k => $v) {
+    if ($k >= $from) {
+      $out[$k] = $v;
+    }
+  }
+  return $out;
+}
+
+/**
+ * The first and last element of a query's result, or FALSE when it is empty.
+ */
+function _provision_static_head_run($list) {
+  if (!$list || !$list->length) {
+    return FALSE;
+  }
+  return array($list->item(0), $list->item($list->length - 1));
+}
+
+/**
+ * Whether $n is in the run $skip, which a later query in document order
+ * meets as one unbroken stretch: from the node that is its first element to
+ * the node that is its last. $in says the stretch has begun; past its last
+ * element $skip is cleared, so the rest is read.
+ */
+function _provision_static_head_skip(&$skip, &$in, $n) {
+  if (!$skip) {
+    return FALSE;
+  }
+  if (!$in) {
+    if (!$n->isSameNode($skip[0])) {
+      return FALSE;
+    }
+    $in = TRUE;
+  }
+  if ($n->isSameNode($skip[1])) {
+    $skip = NULL;
+  }
+  return TRUE;
 }
 
 /**
@@ -408,13 +811,20 @@ function provision_static_sitemap_links($body, $ctype) {
  *   'links': array of array(raw link, kind); 'base': the address relative
  *   links resolve against (a <base> element wins); 'forms': array of
  *   array(form id, action); 'title': the page's title; 'lang': its
- *   <html lang>; 'ajax': whether the page names the site's AJAX paths.
+ *   <html lang>; 'ajax': whether the page names the site's AJAX paths;
+ *   'attrs': TRUE when an element holds more than PROVISION_STATIC_ATTRS_MAX
+ *   attributes, and the page was not parsed; 'srcset': TRUE when a srcset
+ *   list holds more than PROVISION_STATIC_LINKS_MAX candidates.
  */
 function provision_static_html_links($html, $page) {
-  $result = array('links' => array(), 'base' => $page, 'forms' => array(), 'title' => '', 'lang' => '', 'ajax' => FALSE);
+  $result = array('links' => array(), 'base' => $page, 'forms' => array(), 'title' => '', 'lang' => '', 'ajax' => FALSE, 'attrs' => FALSE, 'srcset' => FALSE);
+  if (provision_static_attrs_most($html) > PROVISION_STATIC_ATTRS_MAX) {
+    $result['attrs'] = TRUE;
+    return $result;
+  }
   $doc = new DOMDocument();
   $prev = libxml_use_internal_errors(TRUE);
-  $loaded = $doc->loadHTML('<?xml encoding="UTF-8">' . $html);
+  $loaded = $doc->loadHTML('<?xml encoding="UTF-8">' . $html, PROVISION_STATIC_HTML_OPTIONS);
   libxml_clear_errors();
   libxml_use_internal_errors($prev);
   if (!$loaded) {
@@ -436,15 +846,56 @@ function provision_static_html_links($html, $page) {
     $result['lang'] = trim($h->getAttribute('lang'));
     break;
   }
+  // Links are taken up to PROVISION_STATIC_LINKS_MAX + 1, so the caller
+  // knows when the limit was reached; the rest of the page is not walked.
+  $max = PROVISION_STATIC_LINKS_MAX;
   $out = array();
+  // One query each: a union of queries costs time that grows faster than
+  // the page. The head's links come first, so a page past the limit keeps
+  // its style sheets and scripts: its <link> elements, then its src links
+  // and its <style> sheets. Only the first head is read there: the parser
+  // keeps every further <head> tag as one more head, and a query from many
+  // heads costs time that grows faster than the page. The first head's
+  // elements are one unbroken run, in document order, of the later query
+  // with the same attribute; that run is passed over there, from its first
+  // element to its last, and nothing else is.
+  $runs = array();
   $attrs = array(
-    'href' => '//a[@href]|//link[@href]|//area[@href]',
-    'src' => '//*[@src]',
-    'poster' => '//*[@poster]',
-    'data' => '//object[@data]',
+    array('href', '//link[@href]', ''),
+    array('src', '(//head)[1]//*[@src]', 'src'),
+    array('', '(//head)[1]//style', 'style'),
+    array('href', '//a[@href]', ''),
+    array('href', '//area[@href]', ''),
+    array('src', '//*[@src]', 'src'),
+    array('poster', '//*[@poster]', ''),
+    array('data', '//object[@data]', ''),
   );
-  foreach ($attrs as $at => $q) {
-    foreach ($xp->query($q) as $n) {
+  foreach ($attrs as $aq) {
+    $at = $aq[0];
+    $list = $xp->query($aq[1]);
+    $skip = NULL;
+    if ($aq[2] !== '' && isset($runs[$aq[2]])) {
+      $skip = $runs[$aq[2]];
+    }
+    elseif ($aq[2] !== '') {
+      $runs[$aq[2]] = _provision_static_head_run($list);
+    }
+    $in = FALSE;
+    $full = FALSE;
+    foreach ($list as $n) {
+      if (count($out) > $max) {
+        $full = TRUE;
+        break;
+      }
+      if (_provision_static_head_skip($skip, $in, $n)) {
+        continue;
+      }
+      if ($at === '') {
+        foreach (provision_static_css_links($n->textContent, $max - count($out)) as $l) {
+          $out[] = array($l[0], 'style-el');
+        }
+        continue;
+      }
       $tag = provision_static_kind_word($n->nodeName, 16);
       $kind = $tag . '@' . $at;
       if ($tag === 'link') {
@@ -452,9 +903,20 @@ function provision_static_html_links($html, $page) {
       }
       $out[] = array($n->getAttribute($at), $kind);
     }
+    // A query's list holds an object for each element it found: it is let
+    // go before the next list is built, as a loop's own list would be.
+    unset($list);
+    if ($full) {
+      break;
+    }
   }
   foreach ($xp->query('//*[@srcset]') as $n) {
-    foreach (provision_static_srcset($n->getAttribute('srcset')) as $u) {
+    if (count($out) > $max) {
+      break;
+    }
+    $list = provision_static_srcset($n->getAttribute('srcset'), $max);
+    $result['srcset'] = $result['srcset'] || count($list) > $max;
+    foreach (array_slice($list, 0, $max + 1 - count($out)) as $u) {
       $out[] = array($u, provision_static_kind_word($n->nodeName, 16) . '@srcset');
     }
   }
@@ -462,6 +924,9 @@ function provision_static_html_links($html, $page) {
   $lazy = array('data-src', 'data-lazy-src', 'data-original', 'data-bg', 'data-background', 'data-background-image', 'data-full-src', 'data-hi-res-src');
   foreach ($lazy as $at) {
     foreach ($xp->query('//*[@' . $at . ']') as $n) {
+      if (count($out) > $max) {
+        break 2;
+      }
       $v = trim($n->getAttribute($at));
       $v = preg_replace('/^url\(([\'"]?)(.*)\1\)$/D', '$2', $v);
       $out[] = array($v, 'lazy@' . $at);
@@ -469,22 +934,43 @@ function provision_static_html_links($html, $page) {
   }
   foreach (array('data-srcset', 'data-lazy-srcset') as $at) {
     foreach ($xp->query('//*[@' . $at . ']') as $n) {
-      foreach (provision_static_srcset($n->getAttribute($at)) as $u) {
+      if (count($out) > $max) {
+        break 2;
+      }
+      $list = provision_static_srcset($n->getAttribute($at), $max);
+      $result['srcset'] = $result['srcset'] || count($list) > $max;
+      foreach (array_slice($list, 0, $max + 1 - count($out)) as $u) {
         $out[] = array($u, 'lazy@' . $at);
       }
     }
   }
   foreach ($xp->query('//*[@style]') as $n) {
-    foreach (provision_static_css_links($n->getAttribute('style')) as $l) {
+    if (count($out) > $max) {
+      break;
+    }
+    foreach (provision_static_css_links($n->getAttribute('style'), $max - count($out)) as $l) {
       $out[] = array($l[0], 'style-attr');
     }
   }
+  $skip = isset($runs['style']) ? $runs['style'] : NULL;
+  $in = FALSE;
   foreach ($xp->query('//style') as $n) {
-    foreach (provision_static_css_links($n->textContent) as $l) {
+    if (count($out) > $max) {
+      break;
+    }
+    if (_provision_static_head_skip($skip, $in, $n)) {
+      continue;
+    }
+    foreach (provision_static_css_links($n->textContent, $max - count($out)) as $l) {
       $out[] = array($l[0], 'style-el');
     }
   }
+  // Forms are counted up to the same limit: a page of bare form tags would
+  // otherwise hold a row in memory for every six bytes.
   foreach ($xp->query('//form') as $f) {
+    if (count($result['forms']) > $max) {
+      break;
+    }
     $fid = '';
     foreach ($xp->query('.//input[@name="form_id"]', $f) as $i) {
       $fid = $i->getAttribute('value');

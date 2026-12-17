@@ -113,15 +113,16 @@ function drush_provision_static_copy_validate($new_name = NULL, $platform = NULL
   }
 
   _provision_static_load_engine();
-  if (!is_executable(PROVISION_STATIC_CURL)) {
-    return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('curl is not installed at @path.', array('@path' => PROVISION_STATIC_CURL)));
+  if (provision_static_curl() === '') {
+    return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('curl is not installed at @paths.', array('@paths' => str_replace(' ', ' or ', PROVISION_STATIC_CURL_PATHS))));
   }
-  // An answer cut off by a limit is told by curl's exit code per transfer.
+  // An answer cut off by a limit is told by curl's exit code per transfer,
+  // and from 8.4.0 on the file bound stops an answer of unknown size too.
   $curl = provision_static_curl_version();
   if ($curl === '' || version_compare($curl, PROVISION_STATIC_CURL_MIN, '<')) {
-    return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('curl @min or newer is needed at @path (found @v).', array(
+    return drush_set_error('PROVISION_STATIC_COPY_REFUSED', dt('curl @min or newer is needed at @path (found @v): an older one cannot hold a file to the file bound. Nothing was made.', array(
       '@min' => PROVISION_STATIC_CURL_MIN,
-      '@path' => PROVISION_STATIC_CURL,
+      '@path' => provision_static_curl(),
       '@v' => $curl === '' ? dt('no version') : $curl,
     )));
   }

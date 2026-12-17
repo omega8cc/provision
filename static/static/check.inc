@@ -18,9 +18,11 @@
  *      dot file, no name the bounds refuse, nothing but files and folders.
  *
  * The copy's index (record/copy/) is what a complete run left of its state:
- * stored.tsv, failed.tsv, redirects.tsv, refused.tsv, starts.tsv. A body the
- * check reads is the task's own answer file (provision_static_ask()) or a
- * stored file whose name is proven again here. PHP 5.6 floor.
+ * stored.tsv, failed.tsv, redirects.tsv, refused.tsv, starts.tsv,
+ * too-large.tsv, each read up to the rows cap of the run ($rules['rows']). A
+ * body the check reads is the task's own answer file (provision_static_ask())
+ * or a stored file whose name is proven again here, read within the reader's
+ * fixed limits. PHP 5.6 floor.
  */
 
 require_once dirname(__FILE__) . '/fetch.inc';
@@ -28,9 +30,9 @@ require_once dirname(__FILE__) . '/fetch.inc';
 /**
  * The first column of an index file, as a set.
  */
-function provision_static_index_keys($dir, $name) {
+function provision_static_index_keys($dir, $name, $cap = 0) {
   $set = array();
-  foreach (provision_static_lines($dir, $name) as $line) {
+  foreach (provision_static_lines($dir, $name, $cap) as $line) {
     $set[(string) strtok($line, "\t")] = $line;
   }
   return $set;
@@ -39,12 +41,13 @@ function provision_static_index_keys($dir, $name) {
 /**
  * Point 1: every starting point has an answer.
  */
-function provision_static_check_starts($index) {
-  $stored = provision_static_index_keys($index, 'stored.tsv');
-  $failed = provision_static_index_keys($index, 'failed.tsv');
-  $redirects = provision_static_index_keys($index, 'redirects.tsv');
+function provision_static_check_starts($index, $cap = 0) {
+  $stored = provision_static_index_keys($index, 'stored.tsv', $cap);
+  $failed = provision_static_index_keys($index, 'failed.tsv', $cap);
+  $redirects = provision_static_index_keys($index, 'redirects.tsv', $cap);
+  $large = provision_static_index_keys($index, 'too-large.tsv', $cap);
   $starts = array();
-  foreach (provision_static_lines($index, 'starts.tsv') as $line) {
+  foreach (provision_static_lines($index, 'starts.tsv', $cap) as $line) {
     $c = explode("\t", $line);
     $starts[$c[0]] = isset($c[1]) ? $c[1] : '';
   }
@@ -60,6 +63,9 @@ function provision_static_check_starts($index) {
     elseif (isset($redirects[$key])) {
       $c = explode("\t", $redirects[$key]);
       $missing[] = $key . ' (' . $kind . ', redirect ' . (isset($c[1]) ? $c[1] : '?') . ')';
+    }
+    elseif (isset($large[$key])) {
+      $missing[] = $key . ' (' . $kind . ', larger than the file bound)';
     }
     else {
       $missing[] = $key . ' (' . $kind . ', not asked)';
@@ -79,13 +85,17 @@ function provision_static_check_starts($index) {
  * The stored pages and style sheets are read again from the docroot, each
  * against the address it was stored from, and every link to the site's own
  * name that the rules take must be served by the copy's vhost
- * (provision_static_served_names()) or be in the index as failed, redirected
- * or left beyond a bound.
+ * (provision_static_served_names()) or be in the index as failed, redirected,
+ * too large or left beyond a bound. A page or style sheet the reader's fixed
+ * limits did not read whole is named as unresolved: the fetch did not follow
+ * its links either.
  */
 function provision_static_check_links($html, $index, $state_overflow, $rules, $seconds) {
   $deadline = time() + (int) $seconds;
-  $failed = provision_static_index_keys($index, 'failed.tsv');
-  $redirects = provision_static_index_keys($index, 'redirects.tsv');
+  $cap = isset($rules['rows']) ? (int) $rules['rows'] : 0;
+  $failed = provision_static_index_keys($index, 'failed.tsv', $cap);
+  $redirects = provision_static_index_keys($index, 'redirects.tsv', $cap);
+  $large = provision_static_index_keys($index, 'too-large.tsv', $cap);
   $overflow = array();
   foreach ($state_overflow as $line) {
     $overflow[(string) strtok($line, "\t")] = 1;
@@ -94,7 +104,7 @@ function provision_static_check_links($html, $index, $state_overflow, $rules, $s
   $unresolved = array();
   $judged = array();
   $pages = 0;
-  foreach (provision_static_lines($index, 'stored.tsv') as $line) {
+  foreach (provision_static_lines($index, 'stored.tsv', $cap) as $line) {
     $c = explode("\t", $line);
     if (count($c) < 6) {
       continue;
@@ -117,15 +127,27 @@ function provision_static_check_links($html, $index, $state_overflow, $rules, $s
     }
     $pages++;
     $page = $base_url . $c[1];
-    $body = (string) @file_get_contents($file);
+    if (@filesize($file) > PROVISION_STATIC_PAGE_MAX) {
+      $unresolved[$c[1] . ' (links not read: larger than the page limit)'] = 1;
+      continue;
+    }
+    $body = (string) @file_get_contents($file, FALSE, NULL, 0, PROVISION_STATIC_PAGE_MAX);
     if (stripos($ctype, 'text/html') === 0) {
       $read = provision_static_html_links($body, $page);
+      if ($read['attrs']) {
+        $unresolved[$c[1] . ' (links not read: an element with more than ' . PROVISION_STATIC_ATTRS_MAX . ' attributes)'] = 1;
+        continue;
+      }
       $links = $read['links'];
       $base = $read['base'];
     }
     else {
-      $links = provision_static_css_links($body);
+      $links = provision_static_css_links($body, PROVISION_STATIC_LINKS_MAX);
       $base = $page;
+    }
+    if (count($links) > PROVISION_STATIC_LINKS_MAX) {
+      $unresolved[$c[1] . ' (links past the links limit not read)'] = 1;
+      $links = array_slice($links, 0, PROVISION_STATIC_LINKS_MAX);
     }
     foreach ($links as $l) {
       $abs = provision_static_resolve($l[0], $base);
@@ -141,7 +163,7 @@ function provision_static_check_links($html, $index, $state_overflow, $rules, $s
         continue;
       }
       $judged[$key] = 1;
-      if (isset($failed[$key]) || isset($redirects[$key]) || isset($overflow[$key])) {
+      if (isset($failed[$key]) || isset($redirects[$key]) || isset($overflow[$key]) || isset($large[$key])) {
         continue;
       }
       $served = FALSE;
@@ -224,6 +246,14 @@ function provision_static_check_tree($html, $rules) {
 /**
  * Point 3: a sample answers alike at the copy and at the site.
  *
+ * The sample is asked in groups, each of the site and of the copy, while
+ * there is time to the deadline: a group holds no more addresses than the
+ * time left holds of two of the longest requests, at least one while there
+ * is time. An answer larger than PROVISION_STATIC_ASK_PAGE is compared by
+ * its status and media type only; its title is not compared. A sample not
+ * asked whole for lack of time or room is "not-judged", unless an address
+ * already differs.
+ *
  * @param array $live
  *   The site's door (provision_static_curl_head()).
  * @param array $copy
@@ -232,40 +262,68 @@ function provision_static_check_tree($html, $rules) {
  *   The sample, the front page first.
  * @param string $scratch
  *   A private scratch folder, removed after.
+ * @param array $limits
+ *   'deadline' (a Unix time) and 'margin' (bytes kept free), as
+ *   provision_static_ask() takes them.
  */
-function provision_static_check_sample($live, $copy, $addresses, $scratch) {
+function provision_static_check_sample($live, $copy, $addresses, $scratch, $limits) {
   $addresses = array_values(array_unique($addresses));
   if (!provision_static_mkdir($scratch, 0700)) {
     return array('result' => 'not-judged', 'asked' => 0, 'differ' => 0, 'list' => array());
   }
-  $a = provision_static_ask($live, $addresses, $scratch . '/live');
-  $b = provision_static_ask($copy, $addresses, $scratch . '/copy');
+  $limits = (array) $limits + array('deadline' => time(), 'margin' => 1073741824.0);
+  $limits['max_file'] = PROVISION_STATIC_ASK_PAGE;
   $diff = array();
-  foreach ($addresses as $i => $address) {
-    $la = isset($a[$i]) ? $a[$i] : array(0, '', '');
-    $lb = isset($b[$i]) ? $b[$i] : array(0, '', '');
-    $why = array();
-    if ($la[0] !== $lb[0]) {
-      $why[] = 'status ' . $la[0] . ' at the site, ' . $lb[0] . ' at the copy';
+  $compared = 0;
+  $pos = 0;
+  $all = count($addresses);
+  while ($pos < $all) {
+    $left = (int) $limits['deadline'] - time();
+    if ($left <= 0) {
+      break;
     }
-    elseif (provision_static_ctype_family($la[1]) !== provision_static_ctype_family($lb[1])) {
-      $why[] = 'type ' . $la[1] . ' at the site, ' . $lb[1] . ' at the copy';
-    }
-    elseif ($la[0] === 200 && $la[1] === 'text/html') {
-      $ta = provision_static_text_cut(provision_static_title_of($la[2]), 200);
-      $tb = provision_static_text_cut(provision_static_title_of($lb[2]), 200);
-      if ($ta !== $tb) {
-        $why[] = 'title "' . $ta . '" at the site, "' . $tb . '" at the copy';
+    $group = array_slice($addresses, $pos, max(1, (int) floor($left / (2 * PROVISION_STATIC_ASK_SECONDS))));
+    $asked_a = array();
+    $asked_b = array();
+    $a = provision_static_ask($live, $group, $scratch . '/live', $limits, $asked_a);
+    $b = provision_static_ask($copy, $group, $scratch . '/copy', $limits, $asked_b);
+    foreach ($group as $i => $address) {
+      if (!isset($asked_a[$i]) || !isset($asked_b[$i])) {
+        continue;
+      }
+      $compared++;
+      $la = isset($a[$i]) ? $a[$i] : array(0, '', '', '', 0, 0);
+      $lb = isset($b[$i]) ? $b[$i] : array(0, '', '', '', 0, 0);
+      $why = array();
+      if ($la[0] !== $lb[0]) {
+        $why[] = 'status ' . $la[0] . ' at the site, ' . $lb[0] . ' at the copy';
+      }
+      elseif (provision_static_ctype_family($la[1]) !== provision_static_ctype_family($lb[1])) {
+        $why[] = 'type ' . $la[1] . ' at the site, ' . $lb[1] . ' at the copy';
+      }
+      elseif ($la[0] === 200 && $la[1] === 'text/html' && $la[5] === 0 && $lb[5] === 0) {
+        $ta = provision_static_text_cut(provision_static_title_of($la[2]), 200);
+        $tb = provision_static_text_cut(provision_static_title_of($lb[2]), 200);
+        if ($ta !== $tb) {
+          $why[] = 'title "' . $ta . '" at the site, "' . $tb . '" at the copy';
+        }
+      }
+      if ($why) {
+        $diff[] = $address . ': ' . implode('; ', $why);
       }
     }
-    if ($why) {
-      $diff[] = $address . ': ' . implode('; ', $why);
+    provision_static_rmtree($scratch . '/live');
+    provision_static_rmtree($scratch . '/copy');
+    if (count($asked_a) < count($group) || count($asked_b) < count($group)) {
+      break;
     }
+    $pos += count($group);
   }
   provision_static_rmtree($scratch);
+  $result = $diff ? 'fail' : ($compared < $all ? 'not-judged' : 'pass');
   return array(
-    'result' => $diff ? 'fail' : 'pass',
-    'asked' => count($addresses),
+    'result' => $result,
+    'asked' => $compared,
     'differ' => count($diff),
     'list' => array_slice($diff, 0, 50),
   );
@@ -274,14 +332,14 @@ function provision_static_check_sample($live, $copy, $addresses, $scratch) {
 /**
  * The sample of point 3: the front page, starting points and stored pages.
  */
-function provision_static_sample($index, $size) {
+function provision_static_sample($index, $size, $cap = 0) {
   $out = array('/');
   $starts = array();
-  foreach (provision_static_lines($index, 'starts.tsv') as $line) {
+  foreach (provision_static_lines($index, 'starts.tsv', $cap) as $line) {
     $starts[(string) strtok($line, "\t")] = 1;
   }
   $stored = array();
-  foreach (provision_static_lines($index, 'stored.tsv') as $line) {
+  foreach (provision_static_lines($index, 'stored.tsv', $cap) as $line) {
     $c = explode("\t", $line);
     if (count($c) >= 4 && $c[2] === '200') {
       $stored[$c[0]] = $c[1];

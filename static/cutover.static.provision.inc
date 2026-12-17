@@ -119,7 +119,9 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
 
   // The database is the one the copy's record names, and it opens with the
   // site's own credentials.
-  $facts = _provision_static_db_facts($record['site_path']);
+  _provision_static_load_engine();
+  $bounds = provision_static_bounds($target);
+  $facts = _provision_static_db_facts($record['site_path'], time() + (int) $bounds['check_seconds'], (int) $bounds['max_items']);
   if ($facts['error'] !== '') {
     return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The database of @uri does not open with its own credentials (!why).', array('@uri' => $target, '!why' => _provision_static_html(_provision_static_site_text($facts['error'])))));
   }
@@ -135,12 +137,14 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
   }
 
   // The completeness check again, as it stands now.
-  _provision_static_load_engine();
   $live = _provision_static_door(
     isset($meta['fetch_host']) ? $meta['fetch_host'] : $target,
     isset($meta['fetch_scheme']) ? $meta['fetch_scheme'] : 'http',
     $record);
-  $check = _provision_static_check(d()->site_path, $live, d()->uri, d()->options, provision_static_bounds($target));
+  if ($live === FALSE) {
+    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The name the copy was fetched from is not a host name; refresh the copy.'));
+  }
+  $check = _provision_static_check(d()->site_path, $live, d()->uri, d()->options, $bounds);
   $refused = array();
   foreach (array('p2', 'p3', 'p4') as $p) {
     if ($check[$p]['result'] !== 'pass' && empty($accept[$p])) {
@@ -153,12 +157,19 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
   if ($check['p1']['result'] !== 'pass') {
     drush_log(dt('Check 1: @n starting points have no page in the copy; shown, not enforced (an address can be gone from the site too).', array('@n' => $check['p1']['missing'])), 'warning');
   }
+  // An alias passes only when its front page was compared and found the
+  // same; one not compared for lack of time is refused as one that differs.
   foreach (explode(',', isset($meta['alias_fronts']) ? $meta['alias_fronts'] : '') as $front) {
-    if (substr($front, -7) === ':differ') {
-      $alias = substr($front, 0, -7);
-      if (empty($accept['alias:' . $alias])) {
-        $refused[] = dt('the alias @alias answers with another front page', array('@alias' => $alias));
-      }
+    $cut = strrpos($front, ':');
+    if ($cut === FALSE) {
+      continue;
+    }
+    $alias = substr($front, 0, $cut);
+    $verdict = substr($front, $cut + 1);
+    if ($verdict !== 'same' && empty($accept['alias:' . $alias])) {
+      $refused[] = ($verdict === 'differ')
+        ? dt('the alias @alias answers with another front page', array('@alias' => $alias))
+        : dt('the alias @alias was not compared', array('@alias' => $alias));
     }
   }
   _provision_static_meta_write(d()->site_path, array(

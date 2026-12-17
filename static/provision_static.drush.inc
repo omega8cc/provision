@@ -75,6 +75,7 @@ function provision_static_drush_command() {
       'static_depth' => dt('Rounds of links followed (default 15).'),
       'static_max_items' => dt('Addresses taken in all (default 200000).'),
       'static_max_seconds' => dt('Seconds one run may take (default 7200).'),
+      'static_max_file_mb' => dt('The largest file kept, in MB (default 400); a larger one is left out and named in the report.'),
     ),
     'allow-additional-options' => TRUE,
     'examples' => array(
@@ -625,12 +626,13 @@ function _provision_static_db_connect($creds) {
  */
 function _provision_static_db_has($db, $table, $column = '') {
   try {
+    // A table, never a view of that name.
     if ($column === '') {
-      $st = $db->prepare('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?');
+      $st = $db->prepare("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND TABLE_TYPE = 'BASE TABLE'");
       $st->execute(array($table));
     }
     else {
-      $st = $db->prepare('SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?');
+      $st = $db->prepare("SELECT COUNT(*) FROM information_schema.COLUMNS c JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME WHERE c.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME = ? AND c.COLUMN_NAME = ? AND t.TABLE_TYPE = 'BASE TABLE'");
       $st->execute(array($table, $column));
     }
     return (int) $st->fetchColumn() > 0;
@@ -641,20 +643,43 @@ function _provision_static_db_has($db, $table, $column = '') {
 }
 
 /**
+ * Hold the session's next statements to the time left, where the server
+ * takes a limit: MySQL and Percona by max_execution_time, MariaDB by
+ * max_statement_time. A server that takes neither runs them unlimited.
+ */
+function _provision_static_db_time($db, $deadline) {
+  $left = max(1, (int) $deadline - time());
+  foreach (array('SET SESSION max_execution_time = ' . ($left * 1000), 'SET SESSION max_statement_time = ' . $left) as $sql) {
+    try {
+      $db->exec($sql);
+      return;
+    }
+    catch (PDOException $e) {
+    }
+  }
+}
+
+/**
  * What the site's database says: its published nodes' addresses, its newest
  * content date, its redirects, its size.
  *
- * Fixed SELECT statements only, with the site's own credentials. The core is
- * told by its tables: Drupal 8+ by node_field_data, Drupal 6 by url_alias.dst,
- * Drupal 7 and Backdrop by the node table.
+ * Fixed SELECT statements only, with the site's own credentials, each held
+ * to the time left to $deadline where the server takes a limit, on tables
+ * that are tables, never views. The core is told by its tables: Drupal 8+ by
+ * node_field_data, Drupal 6 by url_alias.dst, Drupal 7 and Backdrop by the
+ * node table. A node whose alias table is missing is read by its node path.
+ * At most $max_items nodes are read; 'nodes_cut' says when there were more.
  *
  * @return array
  *   'error' ('' or why nothing was read), 'family', 'nodes' (addresses),
- *   'newest' (a Unix time, 0 when unknown), 'redirects' (-1 when there is
- *   no redirect table), 'bytes' (the database's size), 'db_name'.
+ *   'nodes_cut', 'newest' (a Unix time, 0 when unknown), 'redirects' (-1
+ *   when there is no redirect table), 'bytes' (the database's size),
+ *   'db_name'.
  */
-function _provision_static_db_facts($site_path) {
-  $facts = array('error' => '', 'family' => '', 'nodes' => array(), 'newest' => 0, 'redirects' => -1, 'bytes' => 0, 'db_name' => '');
+function _provision_static_db_facts($site_path, $deadline = 0, $max_items = 0) {
+  $facts = array('error' => '', 'family' => '', 'nodes' => array(), 'nodes_cut' => FALSE, 'newest' => 0, 'redirects' => -1, 'bytes' => 0, 'db_name' => '');
+  $deadline = ($deadline > 0) ? (int) $deadline : time() + 600;
+  $max_items = ($max_items > 0) ? (int) $max_items : 200000;
   $creds = _provision_static_drushrc_creds($site_path);
   $facts['db_name'] = isset($creds['db_name']) ? $creds['db_name'] : '';
   $db = _provision_static_db_connect($creds);
@@ -663,18 +688,22 @@ function _provision_static_db_facts($site_path) {
     return $facts;
   }
   try {
+    _provision_static_db_time($db, $deadline);
     if (_provision_static_db_has($db, 'node_field_data')) {
       $facts['family'] = 'd8';
       if (_provision_static_db_has($db, 'path_alias')) {
         $nodes = "SELECT n.nid, (SELECT a.alias FROM path_alias a WHERE a.path = CONCAT('/node/', n.nid) AND a.status = 1 ORDER BY a.id DESC LIMIT 1) FROM node_field_data n WHERE n.status = 1 AND n.default_langcode = 1";
       }
-      else {
+      elseif (_provision_static_db_has($db, 'url_alias')) {
         $nodes = "SELECT n.nid, (SELECT a.alias FROM url_alias a WHERE a.source = CONCAT('/node/', n.nid) ORDER BY a.pid DESC LIMIT 1) FROM node_field_data n WHERE n.status = 1 AND n.default_langcode = 1";
+      }
+      else {
+        $nodes = "SELECT n.nid, NULL FROM node_field_data n WHERE n.status = 1 AND n.default_langcode = 1";
       }
       $newest = 'SELECT MAX(n.changed) FROM node_field_data n WHERE n.status = 1';
       $redirects = _provision_static_db_has($db, 'redirect') ? 'SELECT COUNT(*) FROM redirect' : '';
     }
-    elseif (_provision_static_db_has($db, 'url_alias', 'dst')) {
+    elseif (_provision_static_db_has($db, 'url_alias', 'dst') && _provision_static_db_has($db, 'node')) {
       $facts['family'] = 'd6';
       $nodes = "SELECT n.nid, (SELECT a.dst FROM url_alias a WHERE a.src = CONCAT('node/', n.nid) ORDER BY a.pid DESC LIMIT 1) FROM node n WHERE n.status = 1";
       $newest = 'SELECT MAX(n.changed) FROM node n WHERE n.status = 1';
@@ -684,7 +713,12 @@ function _provision_static_db_facts($site_path) {
       // Backdrop keeps Drupal 7's node and url_alias columns; its url_alias
       // says langcode where Drupal 7's says language.
       $facts['family'] = _provision_static_db_has($db, 'url_alias', 'langcode') ? 'backdrop' : 'd7';
-      $nodes = "SELECT n.nid, (SELECT a.alias FROM url_alias a WHERE a.source = CONCAT('node/', n.nid) ORDER BY a.pid DESC LIMIT 1) FROM node n WHERE n.status = 1";
+      if (_provision_static_db_has($db, 'url_alias')) {
+        $nodes = "SELECT n.nid, (SELECT a.alias FROM url_alias a WHERE a.source = CONCAT('node/', n.nid) ORDER BY a.pid DESC LIMIT 1) FROM node n WHERE n.status = 1";
+      }
+      else {
+        $nodes = "SELECT n.nid, NULL FROM node n WHERE n.status = 1";
+      }
       $newest = 'SELECT MAX(n.changed) FROM node n WHERE n.status = 1';
       $redirects = _provision_static_db_has($db, 'redirect') ? 'SELECT COUNT(*) FROM redirect' : '';
     }
@@ -692,7 +726,13 @@ function _provision_static_db_facts($site_path) {
       $facts['error'] = dt('no node table (a table prefix is not read)');
       return $facts;
     }
-    foreach ($db->query($nodes)->fetchAll(PDO::FETCH_NUM) as $row) {
+    _provision_static_db_time($db, $deadline);
+    $rows = $db->query($nodes . ' LIMIT ' . ($max_items + 1))->fetchAll(PDO::FETCH_NUM);
+    if (count($rows) > $max_items) {
+      $facts['nodes_cut'] = TRUE;
+      $rows = array_slice($rows, 0, $max_items);
+    }
+    foreach ($rows as $row) {
       if ($row[1] !== NULL && $row[1] !== '') {
         $segs = explode('/', trim($row[1], '/'));
         $facts['nodes'][] = '/' . implode('/', array_map('rawurlencode', $segs));
@@ -701,10 +741,13 @@ function _provision_static_db_facts($site_path) {
         $facts['nodes'][] = '/node/' . (int) $row[0];
       }
     }
+    _provision_static_db_time($db, $deadline);
     $facts['newest'] = (int) $db->query($newest)->fetchColumn();
     if ($redirects !== '') {
+      _provision_static_db_time($db, $deadline);
       $facts['redirects'] = (int) $db->query($redirects)->fetchColumn();
     }
+    _provision_static_db_time($db, $deadline);
     $facts['bytes'] = (float) $db->query('SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()')->fetchColumn();
   }
   catch (PDOException $e) {
@@ -717,23 +760,44 @@ function _provision_static_db_facts($site_path) {
  * The door a fetch asks a site through.
  *
  * @param string $host
- *   The name asked for.
+ *   The name asked for: a host name and nothing else, since it becomes
+ *   curl's connect-to line and the name every address is checked against.
  * @param string $scheme
  *   http or https.
  * @param array $options
  *   The site's alias options, for its HTTP basic authentication.
+ *
+ * @return array|false
+ *   FALSE for a name that is not a host name.
  */
 function _provision_static_door($host, $scheme, $options) {
+  $host = _provision_static_host_name(strtolower((string) $host));
+  if ($host === '') {
+    return FALSE;
+  }
+  $scheme = ($scheme === 'https') ? 'https' : 'http';
   $port = ($scheme === 'https') ? 443 : 80;
   $auth = '';
   if (!empty($options['http_basic_auth_username']) && !empty($options['http_basic_auth_password'])) {
     $auth = $options['http_basic_auth_username'] . ':' . $options['http_basic_auth_password'];
   }
   return array(
-    'host' => strtolower($host),
+    'host' => $host,
     'scheme' => $scheme,
-    'connect' => strtolower($host) . ':' . $port . ':127.0.0.1:' . $port,
+    'connect' => $host . ':' . $port . ':127.0.0.1:' . $port,
     'auth' => $auth,
+  );
+}
+
+/**
+ * The limits of one live ask (provision_static_ask()): the largest answer,
+ * the deadline, the margin of the disk that holds $path.
+ */
+function _provision_static_ask_limits($max_file, $deadline, $path) {
+  return array(
+    'max_file' => $max_file,
+    'deadline' => $deadline,
+    'margin' => provision_static_margin($path, provision_static_bounds(d()->uri)),
   );
 }
 
@@ -745,7 +809,7 @@ function _provision_static_door($host, $scheme, $options) {
  * sends a visitor of / to https at the same name, as a site behind the box's
  * wildcard front can.
  */
-function _provision_static_live_door($context, $scratch) {
+function _provision_static_live_door($context, $scratch, $deadline) {
   _provision_static_load_engine();
   $options = $context->options;
   $host = $context->uri;
@@ -753,11 +817,15 @@ function _provision_static_live_door($context, $scratch) {
     $host = $context->redirection;
   }
   $scheme = (!empty($context->ssl_enabled) && (int) $context->ssl_enabled >= 1) ? 'https' : 'http';
+  $door = _provision_static_door($host, 'http', $options);
+  if ($door === FALSE) {
+    return FALSE;
+  }
   if ($scheme === 'http') {
-    $rows = provision_static_ask(_provision_static_door($host, 'http', $options), array('/'), $scratch);
+    $rows = provision_static_ask($door, array('/'), $scratch, _provision_static_ask_limits(PROVISION_STATIC_ASK_PAGE, $deadline, dirname($scratch)));
     provision_static_rmtree($scratch);
-    if (isset($rows[0]) && $rows[0][0] >= 300 && $rows[0][0] < 400
-      && stripos($rows[0][3], 'https://' . strtolower($host) . '/') === 0) {
+    if (isset($rows[0]) && $rows[0][5] === 0 && $rows[0][0] >= 300 && $rows[0][0] < 400
+      && stripos($rows[0][3], 'https://' . $door['host'] . '/') === 0) {
       $scheme = 'https';
     }
   }
@@ -845,18 +913,18 @@ function _provision_static_plain_404() {
  * @return array
  *   array(written, whether the site's own 404 page was fetched).
  */
-function _provision_static_write_pages($site_path, $live, $site_name) {
+function _provision_static_write_pages($site_path, $live, $site_name, $deadline) {
   $pages = $site_path . '/pages';
   if (!is_dir($pages) || is_link($pages)) {
     return array(FALSE, FALSE);
   }
   $scratch = _provision_static_record($site_path) . '/ask-404';
   $probe = '/__boa-static-copy-not-found-' . substr(md5(uniqid('', TRUE)), 0, 12);
-  $rows = provision_static_ask($live, array($probe), $scratch);
+  $rows = provision_static_ask($live, array($probe), $scratch, _provision_static_ask_limits(PROVISION_STATIC_ASK_SMALL, $deadline, dirname($scratch)));
   $body = '';
   // The body is the task's own answer file under the scratch folder
-  // (provision_static_ask()), never a path the answer names.
-  if (isset($rows[0]) && $rows[0][0] === 404 && $rows[0][1] === 'text/html' && is_file($rows[0][2]) && !is_link($rows[0][2])) {
+  // (provision_static_ask()), never a path the answer names, and whole.
+  if (isset($rows[0]) && $rows[0][5] === 0 && $rows[0][0] === 404 && $rows[0][1] === 'text/html' && is_file($rows[0][2]) && !is_link($rows[0][2])) {
     $body = (string) @file_get_contents($rows[0][2], FALSE, NULL, 0, 1048576);
   }
   provision_static_rmtree($scratch);
@@ -889,11 +957,17 @@ function _provision_static_lang_of($file) {
  * docroot, which the vhost serves at that alias once the copy has the site's
  * name.
  *
+ * The asks hold to $deadline: each alias is read while there is time, its
+ * front page first. A front page larger than PROVISION_STATIC_ASK_PAGE is
+ * compared by status and type only; a robots or llms file larger than
+ * PROVISION_STATIC_ASK_SMALL is not kept.
+ *
  * @return array
  *   Alias => 'same' or 'differ', by the front page's status, type, title and
- *   language at the alias against the main name's.
+ *   language at the alias against the main name's; 'not-judged' for an
+ *   alias there was no time or room to ask.
  */
-function _provision_static_alias_reads($site_path, $live, $aliases, $docroot) {
+function _provision_static_alias_reads($site_path, $live, $aliases, $docroot, $deadline) {
   $result = array();
   if (empty($aliases)) {
     return $result;
@@ -902,34 +976,51 @@ function _provision_static_alias_reads($site_path, $live, $aliases, $docroot) {
   if (!provision_static_mkdir($scratch, 0700)) {
     return $result;
   }
-  $main = provision_static_ask($live, array('/'), $scratch . '/main');
-  $main_title = isset($main[0]) ? provision_static_title_of($main[0][2]) : '';
-  $main_lang = isset($main[0]) ? _provision_static_lang_of($main[0][2]) : '';
+  $page = _provision_static_ask_limits(PROVISION_STATIC_ASK_PAGE, $deadline, $scratch);
+  $small = _provision_static_ask_limits(PROVISION_STATIC_ASK_SMALL, $deadline, $scratch);
+  $main = provision_static_ask($live, array('/'), $scratch . '/main', $page);
+  $whole = isset($main[0]) && $main[0][5] === 0;
+  $main_title = $whole ? provision_static_title_of($main[0][2]) : '';
+  $main_lang = $whole ? _provision_static_lang_of($main[0][2]) : '';
   $old = umask(022);
   foreach ($aliases as $alias) {
-    $door = $live;
-    $door['host'] = $alias;
-    $port = ($door['scheme'] === 'https') ? 443 : 80;
-    $door['connect'] = $alias . ':' . $port . ':127.0.0.1:' . $port;
-    $rows = provision_static_ask($door, array('/', '/robots.txt', '/llms.txt', '/llms-full.txt'), $scratch . '/' . md5($alias));
-    $same = isset($main[0], $rows[0])
+    $door = _provision_static_door($alias, $live['scheme'], array());
+    if ($door === FALSE) {
+      continue;
+    }
+    $door['auth'] = $live['auth'];
+    $dir = $scratch . '/' . md5($alias);
+    $asked = array();
+    $rows = isset($main[0]) ? provision_static_ask($door, array('/'), $dir, $page, $asked) : array();
+    if (!isset($asked[0])) {
+      $result[$alias] = 'not-judged';
+      continue;
+    }
+    $same = isset($rows[0])
       && $main[0][0] === $rows[0][0]
-      && provision_static_ctype_family($main[0][1]) === provision_static_ctype_family($rows[0][1])
-      && provision_static_title_of($rows[0][2]) === $main_title
-      && _provision_static_lang_of($rows[0][2]) === $main_lang;
+      && provision_static_ctype_family($main[0][1]) === provision_static_ctype_family($rows[0][1]);
+    if ($same && $whole && $rows[0][5] === 0) {
+      $same = provision_static_title_of($rows[0][2]) === $main_title
+        && _provision_static_lang_of($rows[0][2]) === $main_lang;
+    }
     $result[$alias] = $same ? 'same' : 'differ';
-    foreach (array(1 => 'robots.txt', 2 => 'llms.txt', 3 => 'llms-full.txt') as $i => $name) {
-      if (!isset($rows[$i]) || $rows[$i][0] !== 200 || !is_file($rows[$i][2]) || is_link($rows[$i][2])) {
+    provision_static_rmtree($dir);
+    $names = array('robots.txt', 'llms.txt', 'llms-full.txt');
+    $files = provision_static_ask($door, array('/robots.txt', '/llms.txt', '/llms-full.txt'), $dir, $small);
+    foreach ($names as $i => $name) {
+      // Only an answer that came whole is kept.
+      if (!isset($files[$i]) || $files[$i][5] !== 0 || $files[$i][0] !== 200 || !is_file($files[$i][2]) || is_link($files[$i][2])) {
         continue;
       }
       $main_file = $docroot . '/' . $name;
-      if (is_file($main_file) && md5_file($main_file) === md5_file($rows[$i][2])) {
+      if (is_file($main_file) && md5_file($main_file) === md5_file($files[$i][2])) {
         continue;
       }
-      if (@rename($rows[$i][2], $docroot . '/' . $alias . '.' . $name)) {
+      if (@rename($files[$i][2], $docroot . '/' . $alias . '.' . $name)) {
         @chmod($docroot . '/' . $alias . '.' . $name, 0644);
       }
     }
+    provision_static_rmtree($dir);
   }
   umask($old);
   provision_static_rmtree($scratch);
@@ -949,9 +1040,13 @@ function _provision_static_alias_reads($site_path, $live, $aliases, $docroot) {
  *   The copy's alias options (its basic authentication).
  * @param array $bounds
  *   provision_static_bounds().
+ * @param int $deadline
+ *   The Unix time the whole check holds to: the check's bound from now when
+ *   0. A point there was no time for is "not-judged".
  */
-function _provision_static_check($site_path, $live, $copy_name, $copy_options, $bounds) {
+function _provision_static_check($site_path, $live, $copy_name, $copy_options, $bounds, $deadline = 0) {
   _provision_static_load_engine();
+  $deadline = ($deadline > 0) ? (int) $deadline : time() + (int) $bounds['check_seconds'];
   $html = $site_path . '/html';
   $index = _provision_static_record($site_path) . '/copy';
   $rules = array(
@@ -960,32 +1055,40 @@ function _provision_static_check($site_path, $live, $copy_name, $copy_options, $
     'max_len' => (int) $bounds['max_len'],
     'max_seg' => (int) $bounds['max_seg'],
     'max_repeat' => (int) $bounds['max_repeat'],
+    'rows' => provision_static_rows_cap($bounds),
   );
   $check = array();
-  $check['p1'] = provision_static_check_starts($index);
-  $check['p2'] = provision_static_check_links($html, $index, array(), $rules, $bounds['check_seconds']);
+  $check['p1'] = provision_static_check_starts($index, $rules['rows']);
+  $check['p2'] = provision_static_check_links($html, $index, array(), $rules, max(0, $deadline - time()));
   $copy_door = _provision_static_door($copy_name, 'http', $copy_options);
-  // The copy's vhost was written by a Verify that reloads nginx, and BOA
-  // takes an account's vhost into nginx only once its own parser accepts
-  // it. Until then the name answers with the server's catch-all page, also
-  // a 200: wait for the copy's own front page, by its stored title.
   $scratch = _provision_static_record($site_path) . '/ask-check';
-  $want = provision_static_title_of($html . '/index.html');
-  $served = FALSE;
-  for ($i = 0; $i < 20 && !$served; $i++) {
-    if ($i > 0) {
-      sleep(3);
+  if ($copy_door === FALSE) {
+    $check['p3'] = array('result' => 'not-judged', 'asked' => 0, 'differ' => 0, 'list' => array('the copy\'s name is not a host name'));
+  }
+  else {
+    // The copy's vhost was written by a Verify that reloads nginx, and BOA
+    // takes an account's vhost into nginx only once its own parser accepts
+    // it. Until then the name answers with the server's catch-all page,
+    // also a 200: wait for the copy's own front page, by its stored title,
+    // up to a minute and within the check's time.
+    $want = provision_static_title_of($html . '/index.html');
+    $limits = _provision_static_ask_limits(PROVISION_STATIC_ASK_PAGE, $deadline, dirname($scratch));
+    $served = FALSE;
+    for ($i = 0; $i < 20 && !$served && time() < $deadline; $i++) {
+      if ($i > 0) {
+        sleep(3);
+      }
+      $rows = provision_static_ask($copy_door, array('/'), $scratch, $limits);
+      $served = isset($rows[0]) && $rows[0][5] === 0 && $rows[0][0] === 200
+        && provision_static_title_of($rows[0][2]) === $want;
+      provision_static_rmtree($scratch);
     }
-    $rows = provision_static_ask($copy_door, array('/'), $scratch);
-    $served = isset($rows[0]) && $rows[0][0] === 200
-      && provision_static_title_of($rows[0][2]) === $want;
-    provision_static_rmtree($scratch);
+    if (!$served) {
+      drush_log(dt('The copy\'s own front page is not served at @name after a minute: BOA may have left its vhost out (see /var/log/boa/ngxstore.incident.log). The comparison below reads what the name answers now.', array('@name' => $copy_name)), 'warning');
+    }
+    $sample = provision_static_sample($index, (int) $bounds['sample'], $rules['rows']);
+    $check['p3'] = provision_static_check_sample($live, $copy_door, $sample, $scratch, $limits);
   }
-  if (!$served) {
-    drush_log(dt('The copy\'s own front page is not served at @name after a minute: BOA may have left its vhost out (see /var/log/boa/ngxstore.incident.log). The comparison below reads what the name answers now.', array('@name' => $copy_name)), 'warning');
-  }
-  $sample = provision_static_sample($index, (int) $bounds['sample']);
-  $check['p3'] = provision_static_check_sample($live, $copy_door, $sample, $scratch);
   $check['p4'] = provision_static_check_tree($html, $rules);
   return $check;
 }
@@ -1019,9 +1122,9 @@ function _provision_static_report_line($site_path, $format, $args = array(), $le
  * Count the first column of a state file by a rule. The keys are the site's
  * text, cut.
  */
-function _provision_static_count_rules($state, $name, $fold = '') {
+function _provision_static_count_rules($state, $name, $fold = '', $cap = 0) {
   $counts = array();
-  foreach (provision_static_lines($state, $name) as $line) {
+  foreach (provision_static_lines($state, $name, $cap) as $line) {
     $key = (string) strtok($line, "\t");
     if ($fold !== '') {
       $key = preg_replace($fold, '$1', $key);
@@ -1047,7 +1150,9 @@ function _provision_static_pairs($counts, $max = 30) {
 /**
  * The report of a run: what was found, in numbers, and the check.
  */
-function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fronts, $own_404) {
+function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fronts, $own_404, $bounds = NULL) {
+  $bounds = is_array($bounds) ? $bounds : provision_static_default_bounds();
+  $cap = provision_static_rows_cap($bounds);
   $record = _provision_static_record($site_path);
   @file_put_contents($record . '/report.txt', '');
   @chmod($record . '/report.txt', 0600);
@@ -1074,12 +1179,15 @@ function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fro
   if ($status) {
     _provision_static_report_line($site_path, 'Answers by status: !list.', array('!list' => _provision_static_pairs($status)));
   }
-  $refused = _provision_static_count_rules($state, 'refused.tsv', '/^(query):.*$/');
+  $refused = _provision_static_count_rules($state, 'refused.tsv', '/^(query):.*$/', $cap);
   if ($n['other-host-links']) {
     $refused['other-host'] = $n['other-host-links'];
   }
   if (!empty($tally['answer-dropped'])) {
     $refused['answer-line'] = $tally['answer-dropped'];
+  }
+  if (!empty($tally['too-large'])) {
+    $refused['too-large'] = $tally['too-large'];
   }
   _provision_static_report_line($site_path, 'Left out by rule: !list.', array('!list' => $refused ? _provision_static_pairs($refused) : 'nothing'));
   // Lines the engine did not write as they were read back, and answers its
@@ -1095,7 +1203,7 @@ function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fro
     ), 'warning');
   }
   $queries = array();
-  foreach (provision_static_lines($state, 'refused.tsv') as $line) {
+  foreach (provision_static_lines($state, 'refused.tsv', $cap) as $line) {
     $rule = (string) strtok($line, "\t");
     if (strpos($rule, 'query:') === 0) {
       foreach (explode(',', substr($rule, 6)) as $q) {
@@ -1113,11 +1221,44 @@ function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fro
       _provision_static_report_line($site_path, 'Bound reached: !bound; !n links found after it were not taken.', array('!bound' => substr($k, 6), '!n' => $v), 'warning');
     }
   }
-  $forms = _provision_static_count_rules($state, 'forms.tsv');
+  // The fixed limits of the reader and of the run's own files.
+  $limits = array(
+    'limit:page-too-big' => 'pages and style sheets over 8 MB stored with no link read',
+    'limit:links-per-page' => 'pages and style sheets with more than 20000 links, the rest not taken',
+    'limit:forms-per-page' => 'pages with more than 20000 forms, the rest not counted',
+    'limit:attrs-per-element' => 'pages with an element of more than 1000 attributes stored with no link read',
+    'limit:srcset-candidates' => 'pages with a srcset list of more than 20000 candidates, the rest not taken',
+    'limit:sitemap-size' => 'sitemaps or robots files read up to 50 MB',
+    'limit:sitemap-links' => 'sitemaps or robots files with more than 50000 addresses, the rest not taken',
+  );
+  foreach ($limits as $k => $what) {
+    if (!empty($tally[$k])) {
+      _provision_static_report_line($site_path, 'Limit reached: !n !what.', array('!n' => $tally[$k], '!what' => $what), 'warning');
+    }
+  }
+  foreach ($tally as $k => $v) {
+    if (strpos($k, 'rows-cut:') === 0) {
+      _provision_static_report_line($site_path, 'Limit reached: !file holds !cap rows; !n more were not written.', array('!file' => substr($k, 9), '!cap' => $cap, '!n' => $v), 'warning');
+    }
+  }
+  $large = array();
+  foreach (provision_static_lines($state, 'too-large.tsv', $cap) as $line) {
+    $large[] = _provision_static_site_text((string) strtok($line, "\t"));
+  }
+  if ($large) {
+    $shown = array_slice($large, 0, 30);
+    _provision_static_report_line($site_path, 'Files larger than !mb MB left out: !n (!list!more). Raise the bound with static_max_file_mb to take them.', array(
+      '!mb' => $bounds['max_file_mb'],
+      '!n' => count($large),
+      '!list' => implode('; ', $shown),
+      '!more' => count($large) > count($shown) ? '; ' . (count($large) - count($shown)) . ' more in too-large.tsv' : '',
+    ), 'warning');
+  }
+  $forms = _provision_static_count_rules($state, 'forms.tsv', '', $cap);
   if ($forms) {
     _provision_static_report_line($site_path, 'Forms found, by id and the number of pages holding each; they answer with the archive page: !list.', array('!list' => _provision_static_pairs($forms)), 'warning');
   }
-  $ajax = provision_static_lines($state, 'ajax.txt');
+  $ajax = provision_static_lines($state, 'ajax.txt', $cap);
   if ($ajax) {
     _provision_static_report_line($site_path, 'Pages whose scripts name the site\'s AJAX paths: !n (first: !first).', array('!n' => count($ajax), '!first' => _provision_static_site_text($ajax[0])), 'warning');
   }
@@ -1127,7 +1268,7 @@ function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fro
   // full list stays in record/copy/failed.tsv.
   $absent = array();
   $failed = array();
-  foreach (provision_static_lines($state, 'failed.tsv') as $line) {
+  foreach (provision_static_lines($state, 'failed.tsv', $cap) as $line) {
     $f = explode("\t", $line);
     if (isset($f[2]) && $f[2] === 'well-known' && in_array($f[1], array('204', '403', '404', '410'), TRUE)) {
       $absent[] = _provision_static_site_text($f[0]);
@@ -1149,8 +1290,9 @@ function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fro
     ), 'warning');
   }
   if ($facts['error'] === '') {
-    _provision_static_report_line($site_path, 'Database: !n published nodes; newest content !date; !redir.', array(
+    _provision_static_report_line($site_path, 'Database: !n published nodes!cut; newest content !date; !redir.', array(
       '!n' => count($facts['nodes']),
+      '!cut' => empty($facts['nodes_cut']) ? '' : ' (the list was cut at the items bound)',
       '!date' => $facts['newest'] ? date('c', $facts['newest']) : '?',
       '!redir' => $facts['redirects'] < 0 ? 'no redirect table' : $facts['redirects'] . ' redirects, which the copy does not carry',
     ));
@@ -1164,6 +1306,9 @@ function _provision_static_report($site_path, $fetch, $check, $facts, $alias_fro
   foreach ($alias_fronts as $alias => $verdict) {
     if ($verdict === 'differ') {
       _provision_static_report_line($site_path, 'The alias !alias answers with a different front page; the copy holds only the main name\'s pages.', array('!alias' => $alias), 'warning');
+    }
+    elseif ($verdict === 'not-judged') {
+      _provision_static_report_line($site_path, 'The alias !alias was not asked: no time or room was left.', array('!alias' => $alias), 'warning');
     }
   }
   foreach ($check as $p => $c) {
@@ -1210,8 +1355,14 @@ function _provision_static_run($site_path, $copy_name) {
   $html = $site_path . '/html';
   $next = $site_path . '/html.next';
   $bounds = provision_static_bounds(d()->uri);
-  $live = _provision_static_live_door(d(), $record . '/ask-door');
-  $facts = _provision_static_db_facts(d()->site_path);
+  // The run's time bound counts from here: the asks before the fetch and
+  // the database read spend it too.
+  $deadline = time() + (int) $bounds['max_seconds'];
+  $live = _provision_static_live_door(d(), $record . '/ask-door', $deadline);
+  if ($live === FALSE) {
+    return drush_set_error('PROVISION_STATIC_COPY_FAILED', dt('The site\'s name, or the name it redirects to, is not a host name; nothing was fetched.'));
+  }
+  $facts = _provision_static_db_facts(d()->site_path, $deadline, (int) $bounds['max_items']);
   $meta = _provision_static_meta_read($site_path);
   $fresh = (bool) drush_get_option('static_fresh', FALSE);
   // A run going on from an incomplete one keeps the time that run started:
@@ -1225,7 +1376,7 @@ function _provision_static_run($site_path, $copy_name) {
     'fetch_scheme' => $live['scheme'],
     'db_family' => $facts['family'],
   ));
-  list($pages_ok, $own_404) = _provision_static_write_pages($site_path, $live, $live['host']);
+  list($pages_ok, $own_404) = _provision_static_write_pages($site_path, $live, $live['host'], $deadline);
   if (!$pages_ok) {
     return drush_set_error('PROVISION_STATIC_COPY_FAILED', dt('Could not write the copy\'s own pages under @path.', array('@path' => $site_path . '/pages')));
   }
@@ -1240,6 +1391,7 @@ function _provision_static_run($site_path, $copy_name) {
   $job['bounds'] = $bounds;
   $job['seeds'] = _provision_static_seeds($facts['nodes']);
   $job['fresh'] = $fresh;
+  $job['deadline'] = $deadline;
   $fetch = provision_static_fetch($job);
   $check = array();
   $alias_fronts = array();
@@ -1252,7 +1404,9 @@ function _provision_static_run($site_path, $copy_name) {
     if (!@rename($state, $record . '/copy')) {
       return drush_set_error('PROVISION_STATIC_COPY_FAILED', dt('Could not keep the index of the run under @path.', array('@path' => $record . '/copy')));
     }
-    $alias_fronts = _provision_static_alias_reads($site_path, $live, _provision_static_serving_aliases(d()), $next);
+    // The aliases' asks and the check hold to the check's own bound.
+    $check_deadline = time() + (int) $bounds['check_seconds'];
+    $alias_fronts = _provision_static_alias_reads($site_path, $live, _provision_static_serving_aliases(d()), $next, $check_deadline);
     $old = $site_path . '/html.old';
     provision_static_rmtree($old);
     if (is_dir($html) && !@rename($html, $old)) {
@@ -1264,7 +1418,7 @@ function _provision_static_run($site_path, $copy_name) {
     }
     provision_static_rmtree($old);
     $copy_record = provision_sitealias_get_record('@' . $copy_name);
-    $check = _provision_static_check($site_path, $live, $copy_name, is_array($copy_record) ? $copy_record : array(), $bounds);
+    $check = _provision_static_check($site_path, $live, $copy_name, is_array($copy_record) ? $copy_record : array(), $bounds, $check_deadline);
   }
   $fronts = array();
   foreach ($alias_fronts as $alias => $verdict) {
@@ -1288,7 +1442,7 @@ function _provision_static_run($site_path, $copy_name) {
     }
   }
   _provision_static_meta_write($site_path, $changes);
-  _provision_static_report($site_path, $fetch, $check, $facts, $alias_fronts, $own_404);
+  _provision_static_report($site_path, $fetch, $check, $facts, $alias_fronts, $own_404, $bounds);
   if ($fetch['end'] !== 'complete') {
     drush_log(dt('The copy is incomplete (@end): run Make static copy again to go on from where this run stopped.', array('@end' => $fetch['end'])), 'warning');
   }
