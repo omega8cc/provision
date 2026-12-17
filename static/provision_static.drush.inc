@@ -374,10 +374,58 @@ function _provision_static_guard($context = NULL) {
   if ($why === '' && $context->type === 'site') {
     $why = _provision_static_chain_why($context->site_path, $context->root);
   }
-  if ($why === '') {
+  if ($why !== '') {
+    return drush_set_error('PROVISION_STATIC_UNTRUSTED', dt('Refused: @why. A static copies platform and its copies must belong to the system user, with no link and no write by group or other on them or on any folder above the platform.', array('@why' => $why)));
+  }
+  if ($context->type === 'site' && !_provision_static_task_lock($context->site_path)) {
+    return drush_set_error('PROVISION_STATIC_BUSY', dt('Refused: another task of this copy is running.'));
+  }
+  return TRUE;
+}
+
+/**
+ * Hold the copy's task lock (record/task.lock) until this process ends: one
+ * task of a copy at a time, the lock never waited for. The holder writes its
+ * process id into the file and into its environment, so a task it starts
+ * itself (the Verify after a copy or a rename, the rename the cutover runs)
+ * passes on the lock its parent holds; a task the panel started apart does
+ * not.
+ *
+ * @return bool
+ *   TRUE when this process or its parent holds the lock, or the copy has no
+ *   record folder yet; FALSE when another task of the copy holds it.
+ */
+function _provision_static_task_lock($site_path) {
+  static $held = array();
+  $record = _provision_static_record($site_path);
+  if (!is_dir($record) || is_link($record)) {
     return TRUE;
   }
-  return drush_set_error('PROVISION_STATIC_UNTRUSTED', dt('Refused: @why. A static copies platform and its copies must belong to the system user, with no link and no write by group or other on them or on any folder above the platform.', array('@why' => $why)));
+  $file = $record . '/task.lock';
+  if (isset($held[$file])) {
+    return TRUE;
+  }
+  if (is_link($file)) {
+    return FALSE;
+  }
+  $old = umask(077);
+  $h = @fopen($file, 'c+');
+  umask($old);
+  if ($h === FALSE) {
+    return FALSE;
+  }
+  if (flock($h, LOCK_EX | LOCK_NB)) {
+    ftruncate($h, 0);
+    rewind($h);
+    fwrite($h, getmypid() . "\n");
+    fflush($h);
+    $held[$file] = $h;
+    putenv('PROVISION_STATIC_TASK_LOCK=' . getmypid());
+    return TRUE;
+  }
+  $holder = trim((string) fgets($h, 32));
+  fclose($h);
+  return $holder !== '' && preg_match('/^[1-9][0-9]{0,9}$/D', $holder) && getenv('PROVISION_STATIC_TASK_LOCK') === $holder;
 }
 
 /**
@@ -581,7 +629,7 @@ function _provision_static_drushrc_creds($site_path) {
   if (!is_file($file) || !is_readable($file)) {
     return $creds;
   }
-  $body = @file_get_contents($file);
+  $body = _provision_static_read_small($file);
   if (!is_string($body)) {
     return $creds;
   }
@@ -1350,6 +1398,9 @@ function _provision_static_run($site_path, $copy_name) {
   if ($why !== '') {
     return drush_set_error('PROVISION_STATIC_UNTRUSTED', dt('Refused: @why.', array('@why' => $why)));
   }
+  if (!_provision_static_task_lock($site_path)) {
+    return drush_set_error('PROVISION_STATIC_BUSY', dt('Refused: another task of this copy is running.'));
+  }
   $record = _provision_static_record($site_path);
   $state = $record . '/state';
   $html = $site_path . '/html';
@@ -1450,7 +1501,39 @@ function _provision_static_run($site_path, $copy_name) {
 }
 
 /**
- * The core version of a Drupal or Backdrop codebase, read from its files.
+ * A file a login may change, read once: a regular file and the same one its
+ * path named when it was looked at, at most $max bytes. It is opened without
+ * waiting (mode n), so a FIFO or a device put in its place after the look is
+ * refused, never waited on.
+ *
+ * @return string|false
+ *   Its content, or FALSE.
+ */
+function _provision_static_read_small($file, $max = 1048576) {
+  clearstatcache(TRUE, $file);
+  $l = @lstat($file);
+  if ($l === FALSE || ($l['mode'] & 0170000) !== 0100000 || $l['size'] > $max) {
+    return FALSE;
+  }
+  $h = @fopen($file, 'rbn');
+  if ($h === FALSE) {
+    return FALSE;
+  }
+  $f = @fstat($h);
+  $body = FALSE;
+  if ($f !== FALSE && ($f['mode'] & 0170000) === 0100000 && $f['dev'] === $l['dev'] && $f['ino'] === $l['ino'] && $f['size'] <= $max) {
+    $body = (string) stream_get_contents($h, $max + 1);
+    if (strlen($body) > $max) {
+      $body = FALSE;
+    }
+  }
+  fclose($h);
+  return $body;
+}
+
+/**
+ * The core version of a Drupal or Backdrop codebase, read from its files;
+ * '' when none of them names one of the version's own characters.
  */
 function _provision_static_core_version($root) {
   $docroot = function_exists('_provision_platform_real_docroot') ? _provision_platform_real_docroot($root) : $root;
@@ -1461,9 +1544,9 @@ function _provision_static_core_version($root) {
     $docroot . '/modules/system/system.module' => '/define\(\s*[\'"]VERSION[\'"]\s*,\s*[\'"]([^\'"]+)[\'"]/',
   );
   foreach ($probes as $file => $re) {
-    $body = @file_get_contents($file);
+    $body = _provision_static_read_small($file);
     if (is_string($body) && preg_match($re, $body, $m)) {
-      return $m[1];
+      return preg_match('/^[0-9A-Za-z.+-]{1,32}$/D', $m[1]) ? $m[1] : '';
     }
   }
   return '';

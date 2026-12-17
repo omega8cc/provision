@@ -327,6 +327,14 @@ function provision_static_store_name($key, $ctype) {
 }
 
 /**
+ * Whether a stored name is one Drush loads as a command file (.drush.inc,
+ * .drush<N>.inc).
+ */
+function provision_static_drush_name($name) {
+  return (bool) preg_match('/\.drush[0-9]*\.inc$/iD', (string) $name);
+}
+
+/**
  * Whether a stored name may be used under the staging folder: a relative
  * path with no empty, dot or dot-dot segment and no control character. The
  * store proves the folder's real path too, once it is made.

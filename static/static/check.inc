@@ -211,6 +211,9 @@ function provision_static_check_tree($html, $rules) {
     elseif (preg_match('#\.(?:php\d?|phtml|phar)$#iD', $rel)) {
       $why = 'a PHP file';
     }
+    elseif ($entry->isFile() && provision_static_drush_name($rel)) {
+      $why = 'a Drush command file';
+    }
     elseif (preg_match('#(?:^|/)\.(?!well-known(?:/|$))#', $rel)) {
       $why = 'a dot file';
     }

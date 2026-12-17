@@ -935,6 +935,12 @@ function provision_static_store($job, $state, $q, $code, $ctype, $size, $redir, 
     provision_static_row($state, 'refused.tsv', array('unsafe-name', $req, $from));
     return '';
   }
+  // Drush loads a file of that name as a command file, from more places
+  // than its own folders.
+  if (provision_static_drush_name($name)) {
+    provision_static_row($state, 'refused.tsv', array('drush-file', $req, $from));
+    return '';
+  }
   $dest = $job['next'] . '/' . $name;
   $dir = dirname($dest);
   $have = $dir;

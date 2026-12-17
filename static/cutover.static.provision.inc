@@ -266,10 +266,14 @@ function drush_provision_static_cutover($target_domain = NULL) {
     }
     $platform_root = isset($record['root']) ? (string) $record['root'] : '';
     $lock = '';
-    if ($platform_root !== '' && is_file($platform_root . '/composer.lock') && !is_link($platform_root . '/composer.lock')) {
+    $lock_body = ($platform_root !== '') ? _provision_static_read_small($platform_root . '/composer.lock') : FALSE;
+    if (is_string($lock_body)) {
       $lock = $record_dir . '/last-backup-' . $stamp . '.composer.lock';
-      @copy($platform_root . '/composer.lock', $lock);
-      @chmod($lock, 0600);
+      $old = umask(077);
+      if (@file_put_contents($lock, $lock_body) === FALSE) {
+        $lock = '';
+      }
+      umask($old);
     }
     $note = array(
       'The last backup of ' . $source . ', taken by Replace with static copy on ' . date('c') . '.',
@@ -277,7 +281,7 @@ function drush_provision_static_cutover($target_domain = NULL) {
       'Database: ' . (string) _provision_static_meta_value($site_path, 'source_db'),
       'Platform: ' . $platform_root,
       'Core version: ' . _provision_static_core_version($platform_root),
-      'Composer lock: ' . ($lock !== '' ? basename($lock) : 'none at the platform root'),
+      'Composer lock: ' . ($lock !== '' ? basename($lock) : 'none at the platform root, or not a regular file of at most 1 MiB'),
       '',
       'Deploy it again by hand, on that platform or one rebuilt from this note: save the site\'s alias on the platform with provision-save, run provision-deploy with this archive and --selected_backup_mode=site_files_with_mysqldump, then hosting-import the site.',
     );
