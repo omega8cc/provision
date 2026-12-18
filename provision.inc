@@ -265,6 +265,55 @@ function provision_platform_is_grav($context = NULL) {
 }
 
 /**
+ * Detect a static copies platform/site root.
+ *
+ * The platform BOA makes for each account to hold the static copies of
+ * retired sites: no code at all, one directory per site under sites/<uri>/
+ * whose html/ folder is served as it is. Positive signal: the marker file
+ * boa-static-copies.info at the root. Negative discriminators: NO root
+ * index.php and NO root core/, so no Drupal, Backdrop, Grav or Textpattern
+ * tree is ever taken for one, whatever file is put into it.
+ *
+ * A cheap test of what a folder is for, as the Drupal layer's guards need,
+ * never of whether it is safe to write into: every static task proves the
+ * platform by its path, and its copy's folders, before it writes
+ * (_provision_static_platform_why() and _provision_static_chain_why()).
+ *
+ * @param $context
+ *   A codebase root path (string), or a Provision context whose ->root is the
+ *   platform root. Defaults to the active d().
+ * @return
+ *   TRUE if the resolved root is a static copies root, FALSE otherwise.
+ */
+function provision_platform_is_static($context = NULL) {
+  static $cache = array();
+  if (is_null($context)) {
+    $context = d();
+  }
+  $root = '';
+  if (is_string($context)) {
+    $root = $context;
+  }
+  elseif (is_object($context) && isset($context->root)) {
+    $root = $context->root;
+  }
+  if (!is_string($root) || $root === '') {
+    return FALSE;
+  }
+  if (!isset($cache[$root])) {
+    $is_static = FALSE;
+    if (is_dir($root)
+      && is_file($root . '/boa-static-copies.info')
+      && !file_exists($root . '/index.php')
+      && !is_dir($root . '/core')) {
+      $is_static = TRUE;
+    }
+    $cache[$root] = $is_static;
+  }
+  return $cache[$root];
+}
+
+/**
  * Union guard: is this a non-Drupal-lineage ("foreign") CMS root?
  *
  * The Drupal-layer hooks carry ONE added early-return on this union instead of
@@ -275,7 +324,8 @@ function provision_platform_is_grav($context = NULL) {
  */
 function provision_platform_is_foreign_cms($context = NULL) {
   return provision_platform_is_txp($context)
-    || provision_platform_is_grav($context);
+    || provision_platform_is_grav($context)
+    || provision_platform_is_static($context);
 }
 
 /**

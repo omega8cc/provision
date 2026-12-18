@@ -221,6 +221,7 @@ function _provision_drush_check_inodes() {
     'provision-grav-rename',
     'provision-txp-upgrade',
     'provision-txp-rename',
+    'provision-static-copy',
   );
   $command = drush_get_command();
   if (empty($command['command'])) {
