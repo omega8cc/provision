@@ -21,6 +21,20 @@ function drush_db_pre_provision_backup() {
   if (!$load_ended) {
     return drush_set_error('PROVISION_BACKUP_FAILED', dt('The database of this site is still being loaded by a task that did not finish: run the backup when the load has ended.'));
   }
+  // Another site's database, as far as this site's own login tells: no dump of
+  // it is written anywhere. A Backup of its own and a Delete's take the files
+  // alone; any other copy is made for a task that needs the dump.
+  if (provision_db_login_refused()) {
+    $creds = d()->service('db')->fetch_site_credentials();
+    $names = array('@db' => $creds['db_name'] === '' ? dt('of this site') : $creds['db_name']);
+    $mode = defined('SELECTED_BACKUP_MODE') ? SELECTED_BACKUP_MODE : FALSE;
+    if ($mode === 'backup_mysqldump_only'
+        || !(provision_backup_is_own_task() || provision_task_is_top_level('provision-delete'))) {
+      return drush_set_error('PROVISION_DB_LOGIN_REFUSED', dt("BACKUP/DATABASE @db is not copied: this site's own login does not open it, so it may belong to another site.", $names));
+    }
+    drush_log(dt("BACKUP/DATABASE @db is not in this archive: this site's own login does not open it, so it may belong to another site. The archive holds the site's files alone.", $names), 'warning');
+    return;
+  }
   d()->service('db')->generate_dump();
 }
 
