@@ -67,7 +67,7 @@ function drush_provision_txp_upgrade_validate($new_name = NULL, $platform = NULL
   }
   // A content folder that is a link to a place elsewhere would be shared by
   // the two sites (provision_refuse_folder_elsewhere()).
-  if (!provision_refuse_folder_elsewhere('upgrade', _provision_txp_content_folders())) {
+  if (!provision_refuse_folder_elsewhere('upgrade', _provision_txp_own_folders())) {
     return FALSE;
   }
 

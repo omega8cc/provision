@@ -57,7 +57,7 @@ function drush_provision_grav_provision_clone_validate($new_name = NULL, $platfo
   }
   // A content folder that is a link to a place elsewhere would be shared by
   // the two sites (provision_refuse_folder_elsewhere()).
-  if (!provision_refuse_folder_elsewhere('clone', _provision_grav_content_folders())) {
+  if (!provision_refuse_folder_elsewhere('clone', _provision_grav_own_folders())) {
     return FALSE;
   }
   if (!_provision_grav_refuse_unrecorded('clone')) {

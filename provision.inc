@@ -8060,11 +8060,15 @@ function provision_site_own_stores($site_path) {
  *   The folders packed in place of their links (provision_site_own_stores()).
  * @param $folders
  *   The content folders to look at, relative to the site folder.
+ * @param $copy
+ *   TRUE for an archive a second site is made from. A link that leaves the
+ *   site folder and comes back to it by the site's name (../<site>/media)
+ *   leads to this site from there too, so it is listed.
  *
  * @return
  *   An array: folder => what its link says.
  */
-function provision_site_folders_elsewhere($site_path, $stores, $folders = array('files', 'private')) {
+function provision_site_folders_elsewhere($site_path, $stores, $folders = array('files', 'private'), $copy = FALSE) {
   $site_path = rtrim($site_path, '/');
   list($roots, $names) = _provision_backup_roots($site_path, $stores);
   $elsewhere = array();
@@ -8073,7 +8077,7 @@ function provision_site_folders_elsewhere($site_path, $stores, $folders = array(
       continue;
     }
     $target = (string) readlink($site_path . '/' . $name);
-    if (!_provision_backup_link_holds($roots, $names, '.', $name, $target)) {
+    if (!_provision_backup_link_holds($roots, $names, '.', $name, $target, $copy)) {
       $elsewhere[$name] = $target;
     }
   }
@@ -8105,11 +8109,11 @@ function provision_refuse_folder_elsewhere($task, $folders = array('files', 'pri
     return TRUE;
   }
   $site_path = rtrim(d()->site_path, '/');
-  $elsewhere = provision_site_folders_elsewhere($site_path, provision_site_own_stores($site_path), $folders);
+  $elsewhere = provision_site_folders_elsewhere($site_path, provision_site_own_stores($site_path), $folders, TRUE);
   foreach ($elsewhere as $name => $target) {
     $args = array('@path' => $site_path . '/' . $name, '@target' => _provision_backup_log_name($target), '@task' => $task);
     if (is_dir($site_path . '/' . $name)) {
-      drush_set_error('PROVISION_FOLDER_ELSEWHERE', dt('@path is a link to @target, a place outside this site. The @task copies the link, not what it leads to, so the new site would use the same folder as this one. Put the folder itself in the place of the link, then run the task again.', $args));
+      drush_set_error('PROVISION_FOLDER_ELSEWHERE', dt('@path is a link to @target. The @task copies the link, not what it leads to, so the new site would use the same folder as this one. Put the folder itself in the place of the link, then run the task again.', $args));
     }
     else {
       drush_set_error('PROVISION_FOLDER_ELSEWHERE', dt('@path is a link to @target, and there is no folder at that place now. The @task copies the link, not what it leads to, so the new site would have no such folder, or use the same one as this site. Make the storage it leads to available, or put the folder itself in the place of the link, then run the task again.', $args));
@@ -8415,8 +8419,11 @@ function provision_backup_log_kept_links($site_path, $stores, $walked, $folders 
  *   The link, relative to it.
  * @param $target
  *   What the link says.
+ * @param $copy
+ *   TRUE when the archive becomes a site of another name: a path that leaves
+ *   the packed folder and comes back to it by name does not hold there.
  */
-function _provision_backup_link_holds($roots, $names, $start, $path, $target) {
+function _provision_backup_link_holds($roots, $names, $start, $path, $target, $copy = FALSE) {
   if ($path === '' || $target === '' || $target[0] === '/') {
     return FALSE;
   }
@@ -8440,7 +8447,7 @@ function _provision_backup_link_holds($roots, $names, $start, $path, $target) {
     }
   }
   foreach ($roots as $key => $root) {
-    if (($to === $root || strpos($to, $root . '/') === 0) && ($key === $start || $stays)) {
+    if (($to === $root || strpos($to, $root . '/') === 0) && ($stays || ($key === $start && !$copy))) {
       return TRUE;
     }
   }

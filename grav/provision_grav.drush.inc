@@ -1689,26 +1689,33 @@ function _provision_grav_writable_dirs() {
 }
 
 /**
- * The folders of a capsule that hold the site's own content and settings.
+ * The folders of a capsule that a copy of the site needs for itself.
  *
- * A copy of the site needs each of them for itself: its deploy writes to
- * user/accounts, user/config, user/data and user/env, and a plugin or theme
- * updated in one site would be so in the other
- * (provision_site_folders_elsewhere()).
+ * Its deploy writes to user/accounts, user/config, user/data and user/env, a
+ * plugin or theme updated in one site would be so in the other, and Grav
+ * removes the oldest archive in backup/ (provision_refuse_folder_elsewhere()).
+ * Under user/ they are the names _provision_grav_user_own_name() knows.
  */
-function _provision_grav_content_folders() {
-  return array(
-    'user',
+function _provision_grav_own_folders() {
+  return array_merge(_provision_grav_writable_dirs(), array(
     'user/accounts',
+    'user/blueprints',
     'user/config',
     'user/data',
     'user/env',
+    'user/images',
+    'user/languages',
     'user/pages',
     'user/plugins',
     'user/themes',
-    'images',
-    'assets',
-  );
+  ));
+}
+
+/**
+ * Those of them that hold content and settings: the rest is in no backup.
+ */
+function _provision_grav_content_folders() {
+  return array_values(array_diff(_provision_grav_own_folders(), array('cache', 'logs', 'tmp', 'backup')));
 }
 
 /**

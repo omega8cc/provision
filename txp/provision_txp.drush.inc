@@ -302,15 +302,15 @@ function _provision_txp_get_version($root = NULL) {
 }
 
 /**
- * The folders of a Textpattern site that hold its own content.
+ * The folders of a Textpattern site that a copy of it needs for itself.
  *
- * A copy of the site needs each of them for itself
- * (provision_site_folders_elsewhere()). A private folder that is a link is
+ * The two web roots and what the site writes to
+ * (provision_refuse_folder_elsewhere()). A private folder that is a link is
  * not among them: the copy's deploy puts a folder of the copy's own in its
  * place (_provision_txp_deploy_materialise_private()).
  */
-function _provision_txp_content_folders() {
-  return array('public/files', 'public/images', 'public/themes');
+function _provision_txp_own_folders() {
+  return array('public', 'public/files', 'public/images', 'public/themes', 'admin', 'admin/plugins', 'tmp');
 }
 
 /**

@@ -50,7 +50,7 @@ function drush_provision_txp_provision_clone_validate($new_name = NULL, $platfor
   }
   // A content folder that is a link to a place elsewhere would be shared by
   // the two sites (provision_refuse_folder_elsewhere()).
-  if (!provision_refuse_folder_elsewhere('clone', _provision_txp_content_folders())) {
+  if (!provision_refuse_folder_elsewhere('clone', _provision_txp_own_folders())) {
     return FALSE;
   }
 
