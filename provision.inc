@@ -5942,7 +5942,7 @@ function provision_db_dump_allowed($task) {
     return TRUE;
   }
   $creds = _provision_site_recorded_creds(d()->site_path . '/drushrc.php');
-  return drush_set_error('PROVISION_DB_LOGIN_REFUSED', dt("@task/DATABASE @db is not copied: this site's own login does not open it, so it may belong to another site. Nothing was changed.", array(
+  return drush_set_error('PROVISION_DB_LOGIN_REFUSED', dt("@task/DATABASE @db is not copied: this site's own login does not open it, so it may belong to another site. Nothing was changed. If the database is this site's own, give its login the password this site records again on the database server, then run the task again.", array(
     '@task' => $task,
     '@db' => $creds['db_name'],
   )));
