@@ -23,6 +23,11 @@ function drush_provision_backdrop_provision_clone_validate($new_name = null, $pl
   if (!provision_refuse_stale_panel_record('clone')) {
     return FALSE;
   }
+  // A content folder that is a link to a place elsewhere would be shared by
+  // the two sites (provision_refuse_folder_elsewhere()).
+  if (!provision_refuse_folder_elsewhere('clone')) {
+    return FALSE;
+  }
   // Refuse a clone that cannot fit before its safety copy starts (the copy
   // follows the links into the store, the deploy unpacks it all again).
   if (!provision_copy_task_space_preflight('clone', $platform, $new_name)) {

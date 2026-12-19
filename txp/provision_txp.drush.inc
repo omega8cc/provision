@@ -302,6 +302,18 @@ function _provision_txp_get_version($root = NULL) {
 }
 
 /**
+ * The folders of a Textpattern site that hold its own content.
+ *
+ * A copy of the site needs each of them for itself
+ * (provision_site_folders_elsewhere()). A private folder that is a link is
+ * not among them: the copy's deploy puts a folder of the copy's own in its
+ * place (_provision_txp_deploy_materialise_private()).
+ */
+function _provision_txp_content_folders() {
+  return array('public/files', 'public/images', 'public/themes');
+}
+
+/**
  * Find the TXP sites on this platform: sites/<name>/private/config.php.
  *
  * The shipped sites/site1 skeleton carries only config-dist.php and never

@@ -225,7 +225,7 @@ function drush_provision_grav_provision_backup() {
   // in the log.
   $command = provision_backup_tar_command($backup_file, $stores);
   if ($packs_stores) {
-    provision_backup_log_kept_links(d()->site_path, $stores, $exclusion_dirs);
+    provision_backup_log_kept_links(d()->site_path, $stores, $exclusion_dirs, _provision_grav_content_folders());
   }
   $result = drush_shell_exec($command,  $backup_file);
   // Captured now: the readability probe below overwrites Drush's last-output

@@ -26,6 +26,11 @@ function drush_provision_drupal_provision_clone_validate($new_name = null, $plat
   if (!provision_refuse_stale_panel_record('clone')) {
     return FALSE;
   }
+  // A content folder that is a link to a place elsewhere would be shared by
+  // the two sites (provision_refuse_folder_elsewhere()).
+  if (!provision_refuse_folder_elsewhere('clone')) {
+    return FALSE;
+  }
   if (drush_drupal_major_version() >= 8) {
     // Lock Site-Local Drush if Unlocked
     provision_check_codebase_status();

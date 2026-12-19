@@ -50,6 +50,11 @@ function drush_provision_grav_copy_upgrade_validate($new_name = NULL, $platform 
   if (!provision_refuse_stale_panel_record('upgrade')) {
     return FALSE;
   }
+  // A content folder that is a link to a place elsewhere would be shared by
+  // the two sites (provision_refuse_folder_elsewhere()).
+  if (!provision_refuse_folder_elsewhere('upgrade', _provision_grav_content_folders())) {
+    return FALSE;
+  }
   $refuse_server = d()->platform->web_server;
   if (!empty($platform) && is_object(d($platform)) && isset(d($platform)->web_server)) {
     $refuse_server = d($platform)->web_server;

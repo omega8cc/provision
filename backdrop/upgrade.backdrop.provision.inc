@@ -50,6 +50,11 @@ function drush_provision_backdrop_upgrade_validate($new_name = NULL, $platform =
   if (!provision_refuse_stale_panel_record('upgrade')) {
     return FALSE;
   }
+  // A content folder that is a link to a place elsewhere would be shared by
+  // the two sites (provision_refuse_folder_elsewhere()).
+  if (!provision_refuse_folder_elsewhere('upgrade')) {
+    return FALSE;
+  }
 
   // Backdrop's own floor: the conversion runs under this backend PHP.
   if (version_compare(PHP_VERSION, '7.1.0', '<')) {

@@ -8046,6 +8046,79 @@ function provision_site_own_stores($site_path) {
 }
 
 /**
+ * The content folders of a site that an archive of it does not hold.
+ *
+ * Such a folder is a link to a place outside the site that is not one of the
+ * stores packed with it, or to a place that is not there. The archive keeps
+ * the link alone, and a site made from the archive would use the same folder
+ * as the site it was made from. A relative link to a place the archive holds
+ * is not listed.
+ *
+ * @param $site_path
+ *   The site folder.
+ * @param $stores
+ *   The folders packed in place of their links (provision_site_own_stores()).
+ * @param $folders
+ *   The content folders to look at, relative to the site folder.
+ *
+ * @return
+ *   An array: folder => what its link says.
+ */
+function provision_site_folders_elsewhere($site_path, $stores, $folders = array('files', 'private')) {
+  $site_path = rtrim($site_path, '/');
+  list($roots, $names) = _provision_backup_roots($site_path, $stores);
+  $elsewhere = array();
+  foreach ($folders as $name) {
+    if (isset($stores[$name]) || !is_link($site_path . '/' . $name)) {
+      continue;
+    }
+    $target = (string) readlink($site_path . '/' . $name);
+    if (!_provision_backup_link_holds($roots, $names, '.', $name, $target)) {
+      $elsewhere[$name] = $target;
+    }
+  }
+  return $elsewhere;
+}
+
+/**
+ * Refuse to make a second site that would share a folder with the first.
+ *
+ * For every task that makes a copy of a site (Clone, and the upgrades that
+ * leave the site in place): its archive keeps a link to a folder elsewhere as
+ * a link (provision_site_folders_elsewhere()), so what is added, changed or
+ * deleted in one site would be so in the other. Called from the task's
+ * validate, before it changes anything.
+ *
+ * A Backup is not refused, it names the folder in its log. A Migrate and a
+ * Rename move one site and leave no second one.
+ *
+ * @param $task
+ *   The task's name, for the message.
+ * @param $folders
+ *   The content folders to look at, relative to the site folder.
+ *
+ * @return
+ *   TRUE when the task may go on, FALSE when it was refused.
+ */
+function provision_refuse_folder_elsewhere($task, $folders = array('files', 'private')) {
+  if (d()->type !== 'site' || provision_is_hostmaster_site()) {
+    return TRUE;
+  }
+  $site_path = rtrim(d()->site_path, '/');
+  $elsewhere = provision_site_folders_elsewhere($site_path, provision_site_own_stores($site_path), $folders);
+  foreach ($elsewhere as $name => $target) {
+    $args = array('@path' => $site_path . '/' . $name, '@target' => _provision_backup_log_name($target), '@task' => $task);
+    if (is_dir($site_path . '/' . $name)) {
+      drush_set_error('PROVISION_FOLDER_ELSEWHERE', dt('@path is a link to @target, a place outside this site. The @task copies the link, not what it leads to, so the new site would use the same folder as this one. Put the folder itself in the place of the link, then run the task again.', $args));
+    }
+    else {
+      drush_set_error('PROVISION_FOLDER_ELSEWHERE', dt('@path is a link to @target, and there is no folder at that place now. The @task copies the link, not what it leads to, so the new site would have no such folder, or use the same one as this site. Make the storage it leads to available, or put the folder itself in the place of the link, then run the task again.', $args));
+    }
+  }
+  return empty($elsewhere);
+}
+
+/**
  * Whether a backup in this mode packs the site's own files and private
  * folders in place of their links (provision_site_own_stores()).
  *
@@ -8206,6 +8279,23 @@ function provision_backup_tar_command($backup_file, $stores) {
 }
 
 /**
+ * The folders an archive is made of, for a look at the links in them.
+ *
+ * @return
+ *   Two arrays with the same keys, the start points of a search run in the
+ *   site folder: the folder each one is, and its name in the archive.
+ */
+function _provision_backup_roots($site_path, $stores) {
+  $roots = array('.' => realpath($site_path));
+  $names = array('.' => '.');
+  foreach (_provision_backup_store_operands($stores) as $name => $operand) {
+    $roots[$operand] = $stores[$name];
+    $names[$operand] = './' . $name;
+  }
+  return array($roots, $names);
+}
+
+/**
  * Name in the task log the links an archive keeps as links.
  *
  * For a backup that packs the site's files (provision_backup_packs_stores()).
@@ -8214,7 +8304,8 @@ function provision_backup_tar_command($backup_file, $stores) {
  * holds as well (themes/x/logo.png to ../../files/logo.png): both work in the
  * archive as they do on the site. What any other link leads to is not in the
  * archive, and the owner of the site is told so. The archive does not depend
- * on this list.
+ * on this list. A whole content folder that is such a link has a line of its
+ * own, which stands also when the search for the others fails.
  *
  * @param $site_path
  *   The site folder.
@@ -8223,36 +8314,28 @@ function provision_backup_tar_command($backup_file, $stores) {
  * @param $walked
  *   The folders left out (provision_backup_walked_dirs()): a link in there is
  *   in no archive.
+ * @param $folders
+ *   The site's content folders (provision_site_folders_elsewhere()).
  * @param $cap
  *   Links named before the rest is given as a count.
  *
  * @return
  *   How many links there are to name, or FALSE when they could not be listed.
  */
-function provision_backup_log_kept_links($site_path, $stores, $walked, $cap = 20) {
+function provision_backup_log_kept_links($site_path, $stores, $walked, $folders = array('files', 'private'), $cap = 20) {
   $site_path = rtrim($site_path, '/');
   $operands = _provision_backup_store_operands($stores);
-  // Each start point of the walk => the folder it is, and its archive name.
-  $roots = array('.' => realpath($site_path));
-  $names = array('.' => '.');
-  foreach ($operands as $name => $operand) {
-    $roots[$operand] = $stores[$name];
-    $names[$operand] = './' . $name;
-  }
+  list($roots, $names) = _provision_backup_roots($site_path, $stores);
   $prune = array();
   $kept = array();
   $count = 0;
-  // The site's own two links come first, so that a files folder which is not
-  // in the archive is never among the links only counted.
-  foreach (array('files', 'private') as $name) {
-    if (!is_link($site_path . '/' . $name)) {
-      continue;
-    }
-    $prune[] = './' . $name;
-    $target = (string) readlink($site_path . '/' . $name);
-    if (!isset($stores[$name]) && !_provision_backup_link_holds($roots, $names, '.', $name, $target)) {
-      $count++;
-      $kept[] = array('./' . $name, $target);
+  foreach (provision_site_folders_elsewhere($site_path, $stores, $folders) as $name => $target) {
+    drush_log(dt('BACKUP/FOLDER This backup does not hold the site\'s @name folder: it is a link to @target, and what it leads to is not in this backup.', array('@name' => $name, '@target' => _provision_backup_log_name($target))), 'warning');
+    $count++;
+  }
+  foreach (array_unique(array_merge(array_keys($stores), $folders)) as $name) {
+    if (is_link($site_path . '/' . $name)) {
+      $prune[] = './' . $name;
     }
   }
   foreach (array_keys($walked) as $dir) {
@@ -8278,6 +8361,7 @@ function provision_backup_log_kept_links($site_path, $stores, $walked, $cap = 20
   $proc = proc_open($command, array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes, $site_path);
   $rc = -1;
   $left = '';
+  $more = 0;
   $record = array();
   if (is_resource($proc)) {
     while (!feof($pipes[1])) {
@@ -8297,6 +8381,9 @@ function provision_backup_log_kept_links($site_path, $stores, $walked, $cap = 20
         if (count($kept) < $cap) {
           $kept[] = array($names[$start] . '/' . $path, $target);
         }
+        else {
+          $more++;
+        }
       }
     }
     fclose($pipes[1]);
@@ -8309,8 +8396,8 @@ function provision_backup_log_kept_links($site_path, $stores, $walked, $cap = 20
   foreach ($kept as $link) {
     drush_log(dt('BACKUP/LINKS @path -> @target is kept as a link; what it leads to is not in this backup', array('@path' => _provision_backup_log_name($link[0]), '@target' => _provision_backup_log_name($link[1]))), 'warning');
   }
-  if ($count > count($kept)) {
-    drush_log(dt('BACKUP/LINKS ... and @n more kept as links, not named here', array('@n' => $count - count($kept))), 'warning');
+  if ($more > 0) {
+    drush_log(dt('BACKUP/LINKS ... and @n more kept as links, not named here', array('@n' => $more)), 'warning');
   }
   return $count;
 }

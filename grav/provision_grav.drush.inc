@@ -1689,6 +1689,29 @@ function _provision_grav_writable_dirs() {
 }
 
 /**
+ * The folders of a capsule that hold the site's own content and settings.
+ *
+ * A copy of the site needs each of them for itself: its deploy writes to
+ * user/accounts, user/config, user/data and user/env, and a plugin or theme
+ * updated in one site would be so in the other
+ * (provision_site_folders_elsewhere()).
+ */
+function _provision_grav_content_folders() {
+  return array(
+    'user',
+    'user/accounts',
+    'user/config',
+    'user/data',
+    'user/env',
+    'user/pages',
+    'user/plugins',
+    'user/themes',
+    'images',
+    'assets',
+  );
+}
+
+/**
  * Drop a BOA control INI from a Grav tree, and its dir while empty.
  *
  * Grav never reads boa_site_control.ini or boa_platform_control.ini (the
