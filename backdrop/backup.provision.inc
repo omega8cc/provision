@@ -175,12 +175,11 @@ function drush_provision_backdrop_provision_backup() {
   // the whole command on the first missing one. Stale tags are cleared
   // first (a leftover tag makes tar skip that directory in every future
   // backup). Mirrors the Drupal-layer backup.
-  $exclusion_dirs = drush_provision_backdrop_provision_backup_get_exclusion_dirs(isset($backup_mode) ? $backup_mode : NULL);
+  $packs_stores = provision_backup_packs_stores($backup_mode);
+  $stores = $packs_stores ? provision_site_own_stores(d()->site_path) : array();
+  $exclusion_dirs = provision_backup_walked_dirs(d()->site_path, drush_provision_backdrop_provision_backup_get_exclusion_dirs(isset($backup_mode) ? $backup_mode : NULL), $stores);
   $failed_tags = array();
   foreach ($exclusion_dirs as $exclusion_dir) {
-    if (!is_dir($exclusion_dir)) {
-      continue;
-    }
     $exclusion_tag = $exclusion_dir . '/exclude.tag';
     if (is_file($exclusion_tag)) {
       @unlink($exclusion_tag);
@@ -209,91 +208,20 @@ function drush_provision_backdrop_provision_backup() {
     }
   }
 
-  // If mounted filesystem for files then use tar pipelines
-  $mounted_arch = "/data/disk/arch";
-  $mounted_bak = d()->platform->server->backup_path;
+  // A backup that carries the site's files packs the account's own folders
+  // behind the files and private links, so that the site can be restored from
+  // it; every other link stays a link and is named in the log. Any other
+  // backup (a Migrate's or a Delete's safety copy, a database-only one) keeps
+  // those two links as well: their content stays in the store.
+  $command = provision_backup_tar_command($backup_file, $stores);
 
-  // Legacy hard-preserve override; preserving is the default now, so the
-  // file is redundant but still honoured (it also beats the opt-out below).
-  $force_symlinks = "/data/conf/force_symlinks.conf";
-  // Opt-out restoring the old always-dereference behaviour for implicit
-  // backups: self-contained archives at the cost of duplicating store data
-  // into every safety copy.
-  $deref_backups = "/data/conf/dereference_backups.conf";
-
-  if (!empty($backup_mode) && ($backup_mode == 'site_files_with_mysqldump' ||
-    $backup_mode == 'site_files_without_db_backup')) {
-    // A files-carrying backup mode selected in the frontend must yield a
-    // self-contained archive: with site files/private symlinked into the
-    // per-account store by default, preserving symlinks would archive bare
-    // links and silently drop the real content the user asked for. The
-    // DB-only mode deliberately stays on the preserving default so its
-    // archives remain files-safe if ever fed to the Restore task.
-    $command_base = "tar cphf";
-  }
-  elseif (is_file($deref_backups) && !is_file($force_symlinks)) {
-    // Operator opted back into dereferencing implicit backups.
-    $command_base = "tar cphf";
-  }
-  else {
-    // Default: do not follow symlinks. A symlinked site's content lives in
-    // the per-account store and every lifecycle flow (clone, migrate,
-    // restore) re-homes it; a plain-dirs site is archived in full either
-    // way, since not FOLLOWING links never skips real directories.
-    $command_base = "tar cpf";
-  }
-
-  $command_arguments = " %s --exclude-tag=exclude.tag";
-
-  if (substr($backup_file, -2) == 'gz') {
-    $command = $command_base . 'z' . $command_arguments;
-  }
-  elseif (substr($backup_file, -3) == 'bz2') {
-    $command = $command_base . 'j' . $command_arguments;
-  }
-  elseif (substr($backup_file, -2) == 'xz') {
-    $command = $command_base . 'J' . $command_arguments;
-  }
-  elseif (substr($backup_file, -3) == 'lz4') {
-    if (!empty($backup_mode) && ($backup_mode == 'site_files_with_mysqldump' ||
-      $backup_mode == 'site_files_without_db_backup')) {
-      // Files-carrying mode: always follow symlinks for a self-contained archive
-      $command_base = "tar -c -p -h -I lz4 -f";
-    }
-    elseif (is_file($deref_backups) && !is_file($force_symlinks)) {
-      // Operator opted back into dereferencing implicit backups.
-      $command_base = "tar -c -p -h -I lz4 -f";
-    }
-    else {
-      // Default: do not follow symlinks (content lives in the store).
-      $command_base = "tar -c -p -I lz4 -f";
-    }
-    $command = $command_base . $command_arguments;
-  }
-  elseif (substr($backup_file, -3) == 'zst') {
-    if (!empty($backup_mode) && ($backup_mode == 'site_files_with_mysqldump' ||
-      $backup_mode == 'site_files_without_db_backup')) {
-      // Files-carrying mode: always follow symlinks for a self-contained archive
-      $command_base = "tar -c -p -h -I zstd -f";
-    }
-    elseif (is_file($deref_backups) && !is_file($force_symlinks)) {
-      // Operator opted back into dereferencing implicit backups.
-      $command_base = "tar -c -p -h -I zstd -f";
-    }
-    else {
-      // Default: do not follow symlinks (content lives in the store).
-      $command_base = "tar -c -p -I zstd -f";
-    }
-    $command = $command_base . $command_arguments;
-  }
-  else {
-    $command = $command_base . $command_arguments;
-  }
   // The archive, and the store copy a Clone or Migrate makes later in the
   // same task, read the files and private stores as the backend user: let
   // them read what the account's users wrote closed there.
   _provision_drupal_backup_read_preflight();
-  $command .= ' .';
+  if ($packs_stores) {
+    provision_backup_log_kept_links(d()->site_path, $stores, $exclusion_dirs);
+  }
   $result = drush_shell_exec($command,  $backup_file);
   // Captured now: any later shell call overwrites Drush's last-output buffer.
   $tar_output = drush_shell_exec_output();
