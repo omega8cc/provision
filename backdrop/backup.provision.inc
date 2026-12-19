@@ -173,12 +173,17 @@ function drush_provision_backdrop_provision_backup() {
   // existing directory only: a fresh site lacks most of the excluded
   // directories, and a wholesale `touch dir1/exclude.tag dir2/...` fails
   // the whole command on the first missing one. Stale tags are cleared
-  // first (a leftover tag makes tar skip that directory in every future
-  // backup). Mirrors the Drupal-layer backup.
+  // first, those of the other modes too (a leftover tag makes tar skip that
+  // directory in every future backup). Mirrors the Drupal-layer backup.
   $packs_stores = provision_backup_packs_stores($backup_mode);
   $stores = $packs_stores ? provision_site_own_stores(d()->site_path) : array();
-  provision_backup_clear_left_tags(d()->site_path, $stores);
-  $exclusion_dirs = provision_backup_walked_dirs(d()->site_path, drush_provision_backdrop_provision_backup_get_exclusion_dirs(isset($backup_mode) ? $backup_mode : NULL), $stores);
+  $own_dirs = drush_provision_backdrop_provision_backup_get_exclusion_dirs(isset($backup_mode) ? $backup_mode : NULL);
+  provision_backup_clear_left_tags(d()->site_path, $stores, array_merge(
+    PROVISION_BACKUP_EXCLUDED_DIRECTORIES_SQLDUMP,
+    PROVISION_BACKUP_EXCLUDED_DIRECTORIES,
+    drush_provision_backdrop_provision_backup_get_exclusion_dirs()
+  ), $own_dirs);
+  $exclusion_dirs = provision_backup_walked_dirs(d()->site_path, $own_dirs, $stores);
   $failed_tags = array();
   foreach ($exclusion_dirs as $exclusion_dir) {
     $exclusion_tag = $exclusion_dir . '/exclude.tag';

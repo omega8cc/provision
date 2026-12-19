@@ -2,6 +2,8 @@
 
 function drush_db_provision_deploy_validate() {
   d()->service('db')->connect();
+  // Asked while the files of the site there are: a deploy over a site drops its database.
+  provision_db_login_refused();
 }
 
 function drush_db_pre_provision_deploy() {

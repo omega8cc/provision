@@ -952,6 +952,19 @@ function _provision_static_hosts_subdirs($uri) {
 }
 
 /**
+ * Whether a site keeps everything below /user for listed addresses: there is
+ * a file its own vhost takes in by the same name.
+ */
+function _provision_static_user_list($uri) {
+  $includes = d('@server_master')->include_path;
+  if (!is_string($includes) || $includes === '' || _provision_static_host_name(strtolower($uri)) === '') {
+    return FALSE;
+  }
+  $confs = glob($includes . '/user_admin_access/' . $uri . '.conf*');
+  return is_array($confs) && count($confs) > 0;
+}
+
+/**
  * The starting points of a run.
  */
 function _provision_static_seeds($nodes) {
@@ -1117,7 +1130,7 @@ function _provision_static_alias_reads($site_path, $live, $aliases, $docroot, $d
  * @param string $site_path
  *   The copy's directory.
  * @param array $live
- *   The live site's door.
+ *   The live site's door, with 'user_list' as the copy's run had it.
  * @param string $copy_name
  *   The name the copy answers at now.
  * @param array $copy_options
@@ -1139,6 +1152,7 @@ function _provision_static_check($site_path, $live, $copy_name, $copy_options, $
     'max_len' => (int) $bounds['max_len'],
     'max_seg' => (int) $bounds['max_seg'],
     'max_repeat' => (int) $bounds['max_repeat'],
+    'user_list' => !empty($live['user_list']),
     'rows' => provision_static_rows_cap($bounds),
   );
   $check = array();
@@ -1452,6 +1466,18 @@ function _provision_static_run($site_path, $copy_name) {
   $facts = _provision_static_db_facts(d()->site_path, $deadline, (int) $bounds['max_items']);
   $meta = _provision_static_meta_read($site_path);
   $fresh = (bool) drush_get_option('static_fresh', FALSE);
+  // The pages of an incomplete run were taken by the rules it had. With the
+  // site's list for /user put on or taken off since, the run starts over.
+  $live['user_list'] = _provision_static_user_list(d()->uri);
+  if (!$fresh && is_file($state . '/run.ini') && $live['user_list'] !== !empty($meta['user_list'])) {
+    $fresh = TRUE;
+    drush_log(dt('Static copy: the site\'s list of addresses for its /user pages was put on or taken off since the last run, so this run starts over.'), 'notice');
+  }
+  if ($fresh) {
+    // At once: this run can end before its fetch starts, and the next one must
+    // not go on from the old pages either.
+    provision_static_rmtree($state);
+  }
   // A run going on from an incomplete one keeps the time that run started:
   // the pages fetched then are as old as that.
   $continue = !$fresh && is_file($state . '/run.ini') && is_dir($next);
@@ -1461,6 +1487,7 @@ function _provision_static_run($site_path, $copy_name) {
     'run_end' => 'running',
     'fetch_host' => $live['host'],
     'fetch_scheme' => $live['scheme'],
+    'user_list' => $live['user_list'] ? 1 : 0,
     'db_family' => $facts['family'],
   ));
   list($pages_ok, $own_404) = _provision_static_write_pages($site_path, $live, $live['host'], $deadline);

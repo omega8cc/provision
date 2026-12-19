@@ -177,7 +177,8 @@ function drush_provision_grav_provision_backup() {
 
   // Tag the excluded directories with exclude.tag markers for tar, per
   // existing directory only; stale tags are cleared first (a leftover tag
-  // makes tar skip that directory in every future backup).
+  // makes tar skip that directory in every future backup). Every mode leaves
+  // out the same folders here, so each run meets the tags of any other.
   // A capsule holds its files itself, so there is as a rule no store to pack.
   $packs_stores = provision_backup_packs_stores($backup_mode);
   $stores = $packs_stores ? provision_site_own_stores(d()->site_path) : array();

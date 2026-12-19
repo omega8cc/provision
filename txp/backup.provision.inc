@@ -141,14 +141,19 @@ function drush_provision_txp_provision_backup() {
 
   $backup_mode = provision_backup_mode_resolve();
 
-  // Tag excluded dirs per existing directory, clearing stale tags first (a
-  // leftover tag silently shrinks every future backup).
-  $exclusion_dirs = drush_provision_txp_provision_backup_get_exclusion_dirs(!empty($backup_mode) ? $backup_mode : NULL);
+  // Tag excluded dirs per existing directory, clearing stale tags first,
+  // those of the other modes too (a leftover tag silently shrinks every
+  // future backup). No store is ever packed in place of a link here, and a
+  // folder behind a link gets no tag: the archive keeps the link.
+  $own_dirs = drush_provision_txp_provision_backup_get_exclusion_dirs(!empty($backup_mode) ? $backup_mode : NULL);
+  provision_backup_clear_left_tags(d()->site_path, array(), array_merge(
+    PROVISION_TXP_BACKUP_EXCLUDED_DIRECTORIES_SQLDUMP,
+    PROVISION_TXP_BACKUP_EXCLUDED_DIRECTORIES,
+    drush_provision_txp_provision_backup_get_exclusion_dirs()
+  ), $own_dirs);
+  $exclusion_dirs = provision_backup_walked_dirs(d()->site_path, $own_dirs, array());
   $failed_tags = array();
   foreach ($exclusion_dirs as $exclusion_dir) {
-    if (!is_dir($exclusion_dir)) {
-      continue;
-    }
     $exclusion_tag = $exclusion_dir . '/exclude.tag';
     if (is_file($exclusion_tag)) {
       @unlink($exclusion_tag);

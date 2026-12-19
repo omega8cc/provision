@@ -5851,7 +5851,108 @@ function _provision_db_other_site($db_name, $target = '') {
 }
 
 /**
+ * The database credentials a site's drushrc.php records.
+ *
+ * Read as text and never included, the last assignment of a key taken as PHP
+ * takes it. A key that is not there is not in the result.
+ */
+function _provision_site_recorded_creds($drushrc) {
+  $creds = array();
+  $text = is_file($drushrc) ? @file_get_contents($drushrc, FALSE, NULL, 0, 16777216) : FALSE;
+  if (!is_string($text)) {
+    return $creds;
+  }
+  foreach (array('db_host', 'db_port', 'db_user', 'db_passwd', 'db_name') as $key) {
+    $m = array();
+    if (preg_match_all('/^[ \t]*\$options\[[\'"]' . $key . '[\'"]\]\s*=\s*(?:\'((?:[^\'\\\\]|\\\\.)*)\'|"([^"\\\\$]*)"|([0-9]+))\s*;/m', $text, $m, PREG_SET_ORDER)) {
+      $last = end($m);
+      $creds[$key] = isset($last[3]) ? $last[3] : (isset($last[2]) ? $last[2] : str_replace(array("\\'", '\\\\'), array("'", '\\'), $last[1]));
+    }
+  }
+  return $creds;
+}
+
+/**
+ * Whether the database server refuses this site's own login to its database.
+ *
+ * A task drops and dumps a database with the account's login, which opens
+ * every database of the server. A copy an account's move left behind can name
+ * a database the move never loaded, as another site there holds it: the login
+ * such a copy records is not that database's, and the server refuses it.
+ *
+ * Only the server's own refusal counts, 1045 and 1044, and only when every way
+ * the site could log in gets it: on the host and port it records, on this
+ * server by the socket and by 127.0.0.1 too, with the password as it is
+ * recorded and decoded. A login locked during a load, a server that does not
+ * answer, an authentication method this PHP lacks and a site that records no
+ * password are no refusal, nor is a database that is gone. A copy whose login
+ * does open another site's database is not told apart.
+ *
+ * Asked at a task's start, while the site's files are there. The first answer
+ * is the process's: the files it was read from are gone when the task drops
+ * the database, and a database that was not dumped must not be dropped. The
+ * password stays in here.
+ *
+ * @param string $db_name
+ *   The database, or '' for the one the site's drushrc.php records now.
+ *
+ * @return bool
+ *   TRUE when the login is refused.
+ */
+function provision_db_login_refused($db_name = '') {
+  static $answers = array();
+  if (d()->type !== 'site') {
+    return FALSE;
+  }
+  $site = (string) d()->name;
+  $db_name = (string) $db_name;
+  if ($db_name !== '' && isset($answers[$site][$db_name])) {
+    return $answers[$site][$db_name];
+  }
+  $creds = _provision_site_recorded_creds(d()->site_path . '/drushrc.php');
+  if (empty($creds['db_name']) || empty($creds['db_user']) || !isset($creds['db_passwd']) || $creds['db_passwd'] === '') {
+    return FALSE;
+  }
+  if ($db_name !== '' && $creds['db_name'] !== $db_name) {
+    return FALSE;
+  }
+  $db_name = $creds['db_name'];
+  if (!isset($answers[$site][$db_name])) {
+    $db = d()->service('db');
+    $answers[$site][$db_name] = ($db instanceof Provision_Service_db_pdo)
+      && $db->site_login_refused($creds)
+      && $db->database_exists($db_name);
+  }
+  return $answers[$site][$db_name];
+}
+
+/**
+ * Stops a task that needs a dump of a database its site's login cannot open.
+ *
+ * Called in the task's validate phase, before anything is changed.
+ *
+ * @param string $task
+ *   The prefix of the line in the log.
+ *
+ * @return bool
+ *   TRUE to go on, FALSE with the error set.
+ */
+function provision_db_dump_allowed($task) {
+  if (!provision_db_login_refused()) {
+    return TRUE;
+  }
+  $creds = _provision_site_recorded_creds(d()->site_path . '/drushrc.php');
+  return drush_set_error('PROVISION_DB_LOGIN_REFUSED', dt("@task/DATABASE @db is not copied: this site's own login does not open it, so it may belong to another site. Nothing was changed. If the database is this site's own, give its login the password this site records again on the database server, then run the task again.", array(
+    '@task' => $task,
+    '@db' => $creds['db_name'],
+  )));
+}
+
+/**
  * Whether the database a task is about to drop stays, as another site uses it.
+ *
+ * Another site of this account that names it keeps it, and so does a server
+ * that refuses this site's own login to it (provision_db_login_refused()).
  *
  * @param string $db_name
  *   The database.
@@ -5866,7 +5967,14 @@ function _provision_db_other_site($db_name, $target = '') {
 function provision_db_stays($db_name, $task, $target = '') {
   $other = _provision_db_other_site($db_name, $target);
   if ($other === '') {
-    return FALSE;
+    if (!provision_db_login_refused($db_name)) {
+      return FALSE;
+    }
+    drush_log(dt("@task/DATABASE @db is kept, with its login: this site's own login does not open it, so it may belong to another site.", array(
+      '@task' => $task,
+      '@db' => $db_name,
+    )), 'warning');
+    return TRUE;
   }
   drush_log(dt('@task/DATABASE @db is kept, with its login: @other names the same database.', array(
     '@task' => $task,
@@ -8138,32 +8246,42 @@ function provision_backup_packs_stores($backup_mode) {
 }
 
 /**
- * Clear an exclude.tag that a run cut short left at the top of a site's files
- * or private folder: with it there, the archive would hold the folder empty.
+ * Clear an exclude.tag that a run cut short left at the top of a folder this
+ * backup packs: with it there, the archive would hold the folder empty.
  *
- * A backup that leaves the two folders out writes its own tags after this.
+ * Each mode leaves out folders of its own, so a run of one mode can leave its
+ * tag where no other mode looks: $tagged is the list of every mode of the
+ * site's family. The folders this run leaves out get their tags after this,
+ * over whatever is there.
  *
  * @param $site_path
  *   The site folder.
  * @param $stores
  *   The folders packed in place of their links (provision_site_own_stores()).
+ * @param $tagged
+ *   The folders any mode leaves out, relative to the site folder
+ *   ('./modules'). The files and private folders are always looked at.
+ * @param $own
+ *   Those this backup leaves out, with everything in them.
  */
-function provision_backup_clear_left_tags($site_path, $stores) {
-  foreach (array('files', 'private') as $name) {
-    $folder = rtrim($site_path, '/') . '/' . $name;
-    if (isset($stores[$name])) {
-      $folder = $stores[$name];
-    }
-    elseif (is_link($folder)) {
-      continue;
+function provision_backup_clear_left_tags($site_path, $stores, $tagged = array(), $own = array()) {
+  $left_out = array_keys(provision_backup_walked_dirs($site_path, $own, $stores));
+  $dirs = array_unique(array_merge(array('./files', './private'), $tagged));
+  foreach (provision_backup_walked_dirs($site_path, $dirs, $stores) as $dir => $folder) {
+    foreach ($left_out as $out) {
+      if (strpos($dir . '/', $out . '/') === 0) {
+        continue 2;
+      }
     }
     $tag = $folder . '/exclude.tag';
     clearstatcache(TRUE, $tag);
     if (is_link($tag) || !is_file($tag)) {
       continue;
     }
-    if (!@unlink($tag)) {
-      drush_log(dt('Could not remove @tag, which an earlier backup left behind: the @name folder is EMPTY in this backup. Remove that file by hand and take the backup again.', array('@tag' => $tag, '@name' => $name)), 'warning');
+    @unlink($tag);
+    clearstatcache(TRUE, $tag);
+    if (is_file($tag)) {
+      drush_log(dt('Could not remove @tag, which an earlier backup left behind: the @name folder is EMPTY in this backup. Remove that file by hand and take the backup again.', array('@tag' => $tag, '@name' => substr($dir, 2))), 'warning');
     }
   }
 }
