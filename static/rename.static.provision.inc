@@ -106,9 +106,7 @@ function drush_provision_static_rename($new_name = NULL) {
   $aliases = implode(',', $carry['aliases']);
   $options['aliases'] = ($aliases === '') ? array() : $aliases;
   $options['redirection'] = ($carry['redirection'] !== '') ? $carry['redirection'] : 0;
-  foreach ($carry['auth'] as $key => $value) {
-    $options[$key] = $value;
-  }
+  $options = _provision_static_carry_auth($options, $carry);
   $options['drush_aliases'] = '';
   provision_probe_new_name('static_rename_target', $new_name, d()->platform->name);
   drush_invoke_process('@none', 'provision-save', array($new_name), $options);
