@@ -16,8 +16,10 @@
  *     database the site records, and that database opens with the site's own
  *     credentials;
  *   - the last backup of the site is taken here, in the mode that holds
- *     everything (site_files_with_mysqldump: links followed, one classic
- *     dump), into the copy's record/ with a note of the codebase;
+ *     everything (site_files_with_mysqldump: the site folder, its files and
+ *     private folders in place of their two links, every other link as a
+ *     link, one classic dump), into the copy's record/ with a note of the
+ *     codebase;
  *   - the rename (static_rename) takes no backup of the copy and carries the
  *     site's aliases, redirection and basic authentication.
  *
@@ -65,6 +67,11 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
   $target = strtolower(ltrim((string) $target_domain, '@'));
   if ($target === '' || $target !== strtolower($meta['source_uri'])) {
     return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('This copy was made of @uri; it replaces no other site.', array('@uri' => $meta['source_uri'])));
+  }
+  // The rename takes a host name and nothing else, and it runs when the site
+  // is gone: the name is judged here, before anything is deleted.
+  if (_provision_static_host_name($target) === '') {
+    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The name @uri is not a plausible domain name, and a static copy cannot take it.', array('@uri' => $target)));
   }
   if (strtolower((string) drush_get_option('static_confirm', '')) !== $target) {
     return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The name typed in the dialog does not match @uri.', array('@uri' => $target)));
@@ -195,22 +202,21 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
     drush_log(dt('The database @db stays: another site on this server names it too (@other). The Delete keeps it and its login.', array('@db' => $facts['db_name'], '@other' => $other)), 'warning');
   }
 
-  // The last backup follows every link of the site (its mode archives with
-  // tar -h): a link the site or a login planted would put files it leads
-  // to into the archive, a link to a folder would archive that folder again
-  // (one to its own folder without end), and a link to a device or a FIFO
-  // would make an archive no Restore unpacks. The site folder and its two
-  // stores are walked first, following no link.
-  $link_bytes = 0;
-  $bad = _provision_static_backup_walk($record['site_path'], $source, $link_bytes);
+  // The last backup packs the site folder and its two stores, and keeps
+  // every other link in them as a link. The site is deleted after it: what a
+  // link leads to outside those folders would be in no backup of the site,
+  // so the task stops first and names the link. A link to a place inside
+  // them is no loss: the archive holds the link, and that place as every
+  // backup of the site holds it (without the cache and temporary folders it
+  // leaves out). The folders are walked here, following no link.
+  $bad = _provision_static_backup_walk($record['site_path'], $source);
   if ($bad) {
-    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The files of @uri hold what its last backup must not follow or cannot carry: !list. Put the files themselves in each link\'s place, or remove it; a folder the task cannot read must be opened for reading. Then run Replace with static copy again.', array('@uri' => $target, '!list' => _provision_static_html(implode('; ', array_map('_provision_static_site_text', $bad))))));
+    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The last backup of @uri cannot be shown to hold all of its files and no others: !list. A backup keeps a link as a link, without what it leads to: put the files themselves in the link\'s place, or remove the link. A folder the task cannot read must be opened for reading: a Backup of the site opens those the site itself closed in its files. What is not a file, a folder or a link must be removed. Then run Replace with static copy again.', array('@uri' => $target, '!list' => _provision_static_html(implode('; ', array_map('_provision_static_site_text', $bad))))));
   }
 
-  // Room for the last backup: the site directory with its files store
-  // followed, each file a link leads to once more (the archive holds it
-  // again in the link's place), and a dump of the database.
-  $need = (function_exists('provision_site_bytes') ? (float) provision_site_bytes($record['site_path'], TRUE) : 0) + (float) $link_bytes + (float) $facts['bytes'];
+  // Room for the last backup: the site folder with its two stores, as the
+  // archive packs them, and a dump of the database.
+  $need = (function_exists('provision_site_bytes') ? (float) provision_site_bytes($record['site_path'], TRUE) : 0) + (float) $facts['bytes'];
   $room = _provision_static_room(d()->site_path);
   if ($room !== -1 && $room < $need) {
     return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The last backup of @uri needs about @need MB and the disk has @room MB above the free space it keeps.', array('@uri' => $target, '@need' => round($need / 1048576), '@room' => round(max(0, $room) / 1048576))));
@@ -283,7 +289,9 @@ function drush_provision_static_cutover($target_domain = NULL) {
       'Core version: ' . _provision_static_core_version($platform_root),
       'Composer lock: ' . ($lock !== '' ? basename($lock) : 'none at the platform root, or not a regular file of at most 1 MiB'),
       '',
-      'Deploy it again by hand, on that platform or one rebuilt from this note: save the site\'s alias on the platform with provision-save, run provision-deploy with this archive and --selected_backup_mode=site_files_with_mysqldump, then hosting-import the site.',
+      'Deploy it again by hand, on that platform or one rebuilt from this note: save the site\'s alias on the platform with provision-save, run provision-deploy with this archive, --old_uri=' . $source . ' and --selected_backup_mode=site_files_with_mysqldump, then hosting-import the site.',
+      'On Drupal 7 and Backdrop a deploy without --old_uri takes the old name for an empty one and rewrites the site\'s title and the paths in its content.',
+      'The files and private folders come back inside the site directory; a link written with the full path of the account\'s store leads nowhere until they are in that store again.',
     );
     $old = umask(077);
     @file_put_contents($record_dir . '/last-backup-' . $stamp . '.txt', implode("\n", $note) . "\n");
@@ -330,32 +338,32 @@ function _provision_static_meta_value($site_path, $key) {
 }
 
 /**
- * What the last backup of a site must not meet in its folder and its two
- * stores, walked without following a link: a link that leads outside them
- * or nowhere, a link to a folder (the backup would archive that folder again
- * for each link to it, a link to its own folder without end), anything that
- * is not a regular file, a folder or a link, and a folder the task cannot
- * read (it cannot be proven). The files and private links of the site folder
- * are taken only where provision keeps this site's stores, not wherever they
- * point.
+ * What the last backup of a site would not hold, or cannot carry, of its
+ * folder and its two stores, walked without following a link: a link that
+ * leads outside them or nowhere (the archive keeps the link, not what it
+ * leads to), anything that is not a regular file, a folder or a link, and a
+ * folder the task cannot read (it cannot be proven). A link to a file or a
+ * folder inside them is no finding: the archive holds the link, and once the
+ * place it leads to, but for the cache and temporary folders every backup
+ * leaves out.
  *
- * @param float $link_bytes
- *   Set to the bytes of the files links lead to: the archive holds each
- *   again in its link's place.
+ * The two stores are those the archive packs in place of the files and
+ * private links (provision_site_own_stores()), and of them only this site's
+ * own: a link to another site's folder in the account's store is a finding.
  *
  * @return array
  *   One line per finding, at most 20.
  */
-function _provision_static_backup_walk($site_path, $uri, &$link_bytes = NULL) {
+function _provision_static_backup_walk($site_path, $uri) {
   $site_path = rtrim((string) $site_path, '/');
   $bad = array();
-  $link_bytes = 0.0;
   $top = realpath($site_path);
   if ($top === FALSE || !is_dir($top)) {
     return array(dt('@path is not a folder', array('@path' => $site_path)));
   }
   $roots = array($top);
   $skip = array();
+  $packed = provision_site_own_stores($site_path);
   foreach (array('files', 'private') as $type) {
     $link = $site_path . '/' . $type;
     if (!is_link($link)) {
@@ -363,8 +371,7 @@ function _provision_static_backup_walk($site_path, $uri, &$link_bytes = NULL) {
     }
     $skip[$top . '/' . $type] = TRUE;
     $res = realpath($link);
-    $want = _provision_static_site_stores($uri, $type);
-    if ($res === FALSE || !in_array($res, $want, TRUE)) {
+    if ($res === FALSE || !isset($packed[$type]) || $packed[$type] !== $res || _provision_static_in_store($res) !== $uri . '/' . $type) {
       $bad[] = dt('@path is a link to @to, not to this site\'s @type store', array('@path' => $link, '@to' => (string) @readlink($link), '@type' => $type));
       continue;
     }
@@ -399,12 +406,6 @@ function _provision_static_backup_walk($site_path, $uri, &$link_bytes = NULL) {
           elseif (!_provision_static_under_any($to, $roots)) {
             $bad[] = dt('@path is a link to @to, outside the site\'s folder and its stores', array('@path' => $path, '@to' => $to));
           }
-          elseif (is_dir($to)) {
-            $bad[] = dt('@path is a link to the folder @to', array('@path' => $path, '@to' => $to));
-          }
-          else {
-            $link_bytes += (float) @filesize($to);
-          }
         }
         elseif ($type !== 'file') {
           $bad[] = dt('@path is a @type, not a file, a folder or a link', array('@path' => $path, '@type' => (string) $type));
@@ -429,24 +430,24 @@ function _provision_static_under_any($path, $folders) {
 }
 
 /**
- * The resolved paths a site's files or private store may have, as provision
- * keeps them: in the account's own store, <home>/static/files/<uri>/<type>
- * reached with no link on the way, or in its store on attached storage.
+ * Where a folder of the account's files store lies in it: <site>/<folder>.
+ *
+ * The store is the one in the account's home, or its one on attached
+ * storage, /mnt/<mount>/files/<account>/static/files, where the mount may
+ * have any name.
+ *
+ * @param $folder
+ *   A folder provision_site_own_stores() gave.
  */
-function _provision_static_site_stores($uri, $type) {
-  $out = array();
+function _provision_static_in_store($folder) {
   $home = rtrim((string) d('@server_master')->aegir_root, '/');
-  if ($home === '' || realpath($home) !== $home || !preg_match('/^[a-z0-9][a-z0-9._-]*$/D', (string) $uri)) {
-    return $out;
+  $own = $home . '/static/files/';
+  if (strpos($folder, $own) === 0) {
+    return (string) substr($folder, strlen($own));
   }
-  $out[] = $home . '/static/files/' . $uri . '/' . $type;
-  if (function_exists('_provision_path_web_group_store')) {
-    $mnt = _provision_path_web_group_store($home);
-    if ($mnt !== '') {
-      $out[] = $mnt . '/' . $uri . '/' . $type;
-    }
-  }
-  return $out;
+  $mnt = '/files/' . basename($home) . '/static/files/';
+  $at = strpos($folder, $mnt);
+  return $at === FALSE ? '' : (string) substr($folder, $at + strlen($mnt));
 }
 
 /**
