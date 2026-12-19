@@ -143,6 +143,15 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
     return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('Content of @uri changed on @date, after the copy was made: refresh the copy, or confirm the replacement with "stale".', array('@uri' => $target, '@date' => date('c', $facts['newest']))));
   }
 
+  // A copy made before the site got its list for /user can hold pages from
+  // there; a refresh leaves them out.
+  if (empty($meta['user_list']) && _provision_static_user_list($target)) {
+    return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('@uri keeps its /user pages for listed addresses, and the copy was made without that rule: refresh the copy first.', array('@uri' => $target)));
+  }
+  if (!empty($meta['user_list']) && !_provision_static_user_list($target)) {
+    drush_log(dt('@uri no longer keeps its /user pages for listed addresses, and the copy was made while it did: the copy holds none of them.', array('@uri' => $target)), 'warning');
+  }
+
   // The completeness check again, as it stands now.
   $live = _provision_static_door(
     isset($meta['fetch_host']) ? $meta['fetch_host'] : $target,
@@ -151,6 +160,7 @@ function drush_provision_static_cutover_validate($target_domain = NULL) {
   if ($live === FALSE) {
     return drush_set_error('PROVISION_STATIC_CUTOVER_REFUSED', dt('The name the copy was fetched from is not a host name; refresh the copy.'));
   }
+  $live['user_list'] = !empty($meta['user_list']);
   $check = _provision_static_check(d()->site_path, $live, d()->uri, d()->options, $bounds);
   $refused = array();
   foreach (array('p2', 'p3', 'p4') as $p) {

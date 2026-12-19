@@ -1359,8 +1359,9 @@ function provision_static_take_back($job, $state, &$run, &$seen, &$tally, $cap) 
  *   'scheme', 'connect', 'auth' (see provision_static_curl_head()),
  *   'bounds' (provision_static_bounds()), 'seeds' (array of array(address,
  *   kind): read only when the run starts over), 'fresh' (TRUE to start over
- *   even when a run is to be continued) and 'deadline' (a Unix time; when
- *   absent or 0, the time bound from now).
+ *   even when a run is to be continued), 'user_list' (whether the pages
+ *   below /user are left out, see provision_static_never_rules()) and
+ *   'deadline' (a Unix time; when absent or 0, the time bound from now).
  *
  * @return array
  *   'end': complete, or incomplete:<bound> (depth, items, time, bytes,
@@ -1376,6 +1377,7 @@ function provision_static_fetch($job) {
     'max_len' => (int) $job['bounds']['max_len'],
     'max_seg' => (int) $job['bounds']['max_seg'],
     'max_repeat' => (int) $job['bounds']['max_repeat'],
+    'user_list' => !empty($job['user_list']),
   );
   $continued = !$job['fresh'] && is_dir($state) && !is_link($state) && is_file($state . '/run.ini') && is_dir($job['next']) && !is_link($job['next']);
   if (!$continued && !provision_static_fetch_seed($job, $state)) {

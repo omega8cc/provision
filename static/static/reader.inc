@@ -21,6 +21,8 @@
  *   max_len     the longest address taken, path and query (1024)
  *   max_seg     the longest path segment taken (255)
  *   max_repeat  the count of one segment that refuses an address (3)
+ *   user_list   TRUE when the site keeps everything below /user for listed
+ *               addresses: those pages are left out then (absent: FALSE)
  */
 
 /**
@@ -69,9 +71,14 @@ function provision_static_asset_pattern() {
 /**
  * The paths never fetched, by rule name, each after an optional language
  * prefix: what a visitor without a login cannot use in a copy.
+ *
+ * @param bool $user_list
+ *   Whether the site keeps everything below /user for listed addresses; its
+ *   copy holds no page from there either, nor from /user after a language
+ *   prefix, which the site's own list leaves open.
  */
-function provision_static_never_rules() {
-  return array(
+function provision_static_never_rules($user_list = FALSE) {
+  $rules = array(
     'login' => '#^/(?:[a-z]{2}(?:-[a-z]{2,4})?/)?user(?:/(?:login|register|password|logout|reset)(?:/|$)|/?$)#i',
     'admin' => '#^/(?:[a-z]{2}(?:-[a-z]{2,4})?/)?admin(?:/|$)#i',
     'form' => '#^/(?:[a-z]{2}(?:-[a-z]{2,4})?/)?(?:node/add(?:/|$)|(?:node|comment|taxonomy/term|user|media|block)/\d+/(?:edit|delete|revisions)(?:/|$)|comment/reply/)#i',
@@ -80,6 +87,10 @@ function provision_static_never_rules() {
     'batch' => '#^/(?:[a-z]{2}(?:-[a-z]{2,4})?/)?(?:batch|system/ajax|views/ajax)(?:/|$)#i',
     'dotfile' => '#(?:^|/)\.(?!well-known(?:/|$))#',
   );
+  if ($user_list) {
+    $rules['user-list'] = '#^/+(?:[a-z]{2}(?:-[a-z]{2,4})?/+)?user(?:/|$)#i';
+  }
+  return $rules;
 }
 
 /**
@@ -264,7 +275,7 @@ function provision_static_rule($abs, $raw, $conf) {
   if (strpos($decoded, "\0") !== FALSE || preg_match('#(?:^|/)\.\.?(?:/|$)#', $decoded)) {
     return array(FALSE, 'unparsable');
   }
-  foreach (provision_static_never_rules() as $rule => $re) {
+  foreach (provision_static_never_rules(!empty($conf['user_list'])) as $rule => $re) {
     if (preg_match($re, $path) || preg_match($re, $decoded)) {
       return array(FALSE, 'never-' . $rule);
     }
