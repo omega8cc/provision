@@ -8246,32 +8246,42 @@ function provision_backup_packs_stores($backup_mode) {
 }
 
 /**
- * Clear an exclude.tag that a run cut short left at the top of a site's files
- * or private folder: with it there, the archive would hold the folder empty.
+ * Clear an exclude.tag that a run cut short left at the top of a folder this
+ * backup packs: with it there, the archive would hold the folder empty.
  *
- * A backup that leaves the two folders out writes its own tags after this.
+ * Each mode leaves out folders of its own, so a run of one mode can leave its
+ * tag where no other mode looks: $tagged is the list of every mode of the
+ * site's family. The folders this run leaves out get their tags after this,
+ * over whatever is there.
  *
  * @param $site_path
  *   The site folder.
  * @param $stores
  *   The folders packed in place of their links (provision_site_own_stores()).
+ * @param $tagged
+ *   The folders any mode leaves out, relative to the site folder
+ *   ('./modules'). The files and private folders are always looked at.
+ * @param $own
+ *   Those this backup leaves out, with everything in them.
  */
-function provision_backup_clear_left_tags($site_path, $stores) {
-  foreach (array('files', 'private') as $name) {
-    $folder = rtrim($site_path, '/') . '/' . $name;
-    if (isset($stores[$name])) {
-      $folder = $stores[$name];
-    }
-    elseif (is_link($folder)) {
-      continue;
+function provision_backup_clear_left_tags($site_path, $stores, $tagged = array(), $own = array()) {
+  $left_out = array_keys(provision_backup_walked_dirs($site_path, $own, $stores));
+  $dirs = array_unique(array_merge(array('./files', './private'), $tagged));
+  foreach (provision_backup_walked_dirs($site_path, $dirs, $stores) as $dir => $folder) {
+    foreach ($left_out as $out) {
+      if (strpos($dir . '/', $out . '/') === 0) {
+        continue 2;
+      }
     }
     $tag = $folder . '/exclude.tag';
     clearstatcache(TRUE, $tag);
     if (is_link($tag) || !is_file($tag)) {
       continue;
     }
-    if (!@unlink($tag)) {
-      drush_log(dt('Could not remove @tag, which an earlier backup left behind: the @name folder is EMPTY in this backup. Remove that file by hand and take the backup again.', array('@tag' => $tag, '@name' => $name)), 'warning');
+    @unlink($tag);
+    clearstatcache(TRUE, $tag);
+    if (is_file($tag)) {
+      drush_log(dt('Could not remove @tag, which an earlier backup left behind: the @name folder is EMPTY in this backup. Remove that file by hand and take the backup again.', array('@tag' => $tag, '@name' => substr($dir, 2))), 'warning');
     }
   }
 }

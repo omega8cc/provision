@@ -217,11 +217,17 @@ function drush_provision_drupal_provision_backup() {
   // exclude.tag left behind by an aborted run makes tar skip that whole
   // directory FOR EVER AFTER: the next backups quietly become
   // settings-and-database-only archives that still report success and still
-  // restore "cleanly", minus the files).
+  // restore "cleanly", minus the files). The aborted run may have been one of
+  // another mode, with other folders tagged.
   $packs_stores = provision_backup_packs_stores($backup_mode);
   $stores = $packs_stores ? provision_site_own_stores(d()->site_path) : array();
-  provision_backup_clear_left_tags(d()->site_path, $stores);
-  $exclusion_dirs = provision_backup_walked_dirs(d()->site_path, drush_provision_drupal_provision_backup_get_exclusion_dirs(isset($backup_mode) ? $backup_mode : NULL), $stores);
+  $own_dirs = drush_provision_drupal_provision_backup_get_exclusion_dirs(isset($backup_mode) ? $backup_mode : NULL);
+  provision_backup_clear_left_tags(d()->site_path, $stores, array_merge(
+    PROVISION_BACKUP_EXCLUDED_DIRECTORIES_SQLDUMP,
+    PROVISION_BACKUP_EXCLUDED_DIRECTORIES,
+    drush_provision_drupal_provision_backup_get_exclusion_dirs()
+  ), $own_dirs);
+  $exclusion_dirs = provision_backup_walked_dirs(d()->site_path, $own_dirs, $stores);
   $failed_tags = array();
   foreach ($exclusion_dirs as $exclusion_dir) {
     $exclusion_tag = $exclusion_dir . '/exclude.tag';

@@ -251,7 +251,7 @@ function drush_provision_static_cutover($target_domain = NULL) {
     $archive = $record_dir . '/last-backup-' . $stamp . '.tar.gz';
     drush_log(dt('Taking the last backup of @uri, with its files and a dump of its database, into @file.', array('@uri' => $source, '@file' => $archive)), 'ok');
     provision_backend_invoke('@' . $source, 'provision-backup', array($archive), array('selected_backup_mode' => 'site_files_with_mysqldump'));
-    $why = (drush_get_error() || !is_file($archive) || is_link($archive)) ? dt('the backup task failed') : _provision_static_archive_why($archive);
+    $why = (drush_get_error() || !is_file($archive) || is_link($archive)) ? dt('the backup task failed') : _provision_static_archive_why($archive, _provision_static_backup_left_out());
     if ($why !== '') {
       if (is_file($archive) && !is_link($archive)) {
         @unlink($archive);
@@ -451,23 +451,54 @@ function _provision_static_in_store($folder) {
 }
 
 /**
+ * The folders a full backup of a Drupal or a Backdrop site leaves out by rule,
+ * spelled as its archive names them, or NULL when the list is not there.
+ */
+function _provision_static_backup_left_out() {
+  // Defined with the backup command, which this process has not loaded.
+  if (!function_exists('drush_provision_drupal_provision_backup_get_exclusion_dirs') && function_exists('drush_command_include')) {
+    drush_command_include('provision-backup');
+  }
+  if (!function_exists('drush_provision_drupal_provision_backup_get_exclusion_dirs')) {
+    return NULL;
+  }
+  $dirs = array();
+  foreach (drush_provision_drupal_provision_backup_get_exclusion_dirs('site_files_with_mysqldump') as $dir) {
+    $dirs[] = './' . trim(preg_replace('#^\./#', '', $dir), '/');
+  }
+  return $dirs;
+}
+
+/**
  * Why the last backup's archive cannot be used, or ''.
  *
  * tar lists it with exit status zero, every member is a regular file, a
  * folder or a link under ./, and ./database.sql is among them. Read as a
  * stream: a large archive is never held in memory.
+ *
+ * @param string $archive
+ *   The archive.
+ * @param array|null $left_out
+ *   The folders a full backup leaves out by rule (./files/css), or NULL to
+ *   take any. tar leaves out the content of every folder that holds an
+ *   exclude.tag, one of the site's own too, and the site is deleted next.
  */
-function _provision_static_archive_why($archive) {
+function _provision_static_archive_why($archive, $left_out = NULL) {
   $types = 0;
   $h = @popen('tar -tvzf ' . escapeshellarg($archive) . ' 2>/dev/null', 'r');
   if ($h === FALSE) {
     return dt('tar could not be run');
   }
   $odd = '';
+  $links = array();
   while (($line = fgets($h)) !== FALSE) {
     $types++;
     if ($odd === '' && strpos('-dlh', $line[0]) === FALSE) {
       $odd = rtrim($line);
+    }
+    // A link of that name is no tag to tar.
+    if ($line[0] === 'l' && preg_match('#\s(\./(?:.*/)?exclude\.tag) -> #', $line, $m)) {
+      $links[$m[1]] = TRUE;
     }
   }
   if (pclose($h) !== 0) {
@@ -479,6 +510,7 @@ function _provision_static_archive_why($archive) {
   $names = 0;
   $dump = FALSE;
   $outside = '';
+  $empty = '';
   $h = @popen('tar -tzf ' . escapeshellarg($archive) . ' 2>/dev/null', 'r');
   if ($h === FALSE) {
     return dt('tar could not be run');
@@ -495,6 +527,9 @@ function _provision_static_archive_why($archive) {
     if ($outside === '' && preg_match('#(?:^|/)\.\.(?:/|$)#', $name)) {
       $outside = $name;
     }
+    if ($empty === '' && $left_out !== NULL && basename($name) === 'exclude.tag' && !isset($links[$name]) && !in_array(dirname($name), $left_out, TRUE)) {
+      $empty = dirname($name);
+    }
   }
   if (pclose($h) !== 0) {
     return dt('tar could not list it');
@@ -504,6 +539,9 @@ function _provision_static_archive_why($archive) {
   }
   if ($outside !== '') {
     return dt('a member is not under ./: @name', array('@name' => $outside));
+  }
+  if ($empty !== '') {
+    return dt('it holds the folder @name without its content, because of the file exclude.tag in that folder: remove that file, then run the task again', array('@name' => $empty));
   }
   if (!$dump) {
     return dt('it holds no ./database.sql');
