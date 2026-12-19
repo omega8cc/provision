@@ -32,6 +32,10 @@ function drush_db_pre_provision_backup() {
         || !(provision_backup_is_own_task() || provision_task_is_top_level('provision-delete'))) {
       return drush_set_error('PROVISION_DB_LOGIN_REFUSED', dt("BACKUP/DATABASE @db is not copied: this site's own login does not open it, so it may belong to another site.", $names));
     }
+    // A dump a killed task left there would go into the archive.
+    if (file_exists(d()->site_path . '/database.sql')) {
+      drush_db_pre_provision_backup_rollback();
+    }
     drush_log(dt("BACKUP/DATABASE @db is not in this archive: this site's own login does not open it, so it may belong to another site. The archive holds the site's files alone.", $names), 'warning');
     return;
   }

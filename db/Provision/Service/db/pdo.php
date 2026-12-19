@@ -211,6 +211,10 @@ class Provision_Service_db_pdo extends Provision_Service_db {
    * Whether the server refuses a site's recorded login to its own database on
    * every way the site could take (see provision_db_login_refused()).
    *
+   * The drop and the dump run on this service's server. A host the site
+   * records that is another one (the old name of a box that was renamed, the
+   * server an account was moved from) has no say about the database here.
+   *
    * Behind ProxySQL, which refuses a login it does not know by itself, the
    * database server behind it is asked as well; where that one is not known,
    * nothing is refused.
@@ -221,8 +225,19 @@ class Provision_Service_db_pdo extends Provision_Service_db {
   function site_login_refused($creds) {
     $host = empty($creds['db_host']) ? 'localhost' : $creds['db_host'];
     $port = empty($creds['db_port']) ? $this->server->db_port : $creds['db_port'];
-    $ways = array($host . ' ' . $port => array($host, $port));
-    if ((string) $port === '6033') {
+    $own = empty($this->creds['host']) ? 'localhost' : $this->creds['host'];
+    $names = array(strtolower($own));
+    if (!empty($this->server->remote_host)) {
+      $names[] = strtolower($this->server->remote_host);
+    }
+    $ways = array($own . ' ' . $this->server->db_port => array($own, $this->server->db_port));
+    if (in_array(strtolower($host), $names, TRUE) || (provision_is_local_host($host) && provision_is_local_host($own))) {
+      $ways[$host . ' ' . $port] = array($host, $port);
+    }
+    else {
+      $port = $this->server->db_port;
+    }
+    if ((string) $port === '6033' || (string) $this->server->db_port === '6033') {
       $writer_node_ip = '';
       if (is_readable('/opt/tools/drush/proxysql_adm_pwd.inc')) {
         include('/opt/tools/drush/proxysql_adm_pwd.inc');
@@ -232,7 +247,7 @@ class Provision_Service_db_pdo extends Provision_Service_db {
       }
       $ways[$writer_node_ip . ' 3306'] = array($writer_node_ip, '3306');
     }
-    elseif (provision_is_local_host($host)) {
+    elseif (provision_is_local_host($own)) {
       // PDO takes localhost for the socket, whatever the port.
       $ways['localhost ' . $port] = array('localhost', $port);
       $ways['127.0.0.1 ' . $port] = array('127.0.0.1', $port);
