@@ -254,7 +254,7 @@ function drush_provision_txp_upgrade_validate($new_name = NULL, $platform = NULL
   drush_set_option('txp_upgrade_target_version', $target_version);
 
   // Refuse an upgrade that cannot fit before its safety copy starts: the copy and the site
-  // unpacked into the target platform, as for a migrate
+  // unpacked into the target platform, as for a clone
   // (provision_copy_task_space_preflight()).
   if (!provision_copy_task_space_preflight('upgrade', $platform, $new_name)) {
     return FALSE;

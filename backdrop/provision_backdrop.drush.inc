@@ -397,6 +397,38 @@ function _provision_backdrop_site_db_name() {
 }
 
 /**
+ * Make the safety copy of an upgrade to Backdrop the restorable one.
+ *
+ * The site an upgrade converts is unpacked from this archive, and the panel
+ * lists the same archive on the source as its "Pre-upgrade backup". Made
+ * without a mode it holds the files and private folders of a site in the
+ * account's store as links, and no database: the new site would work in the
+ * source's own folders, and a Restore from the listed backup could not bring
+ * the source back. So it is made in the mode of Clone's safety copy
+ * (drush_provision_drupal_pre_provision_clone()), and not for hostmaster,
+ * whose own backup contract resolves to no mode.
+ */
+function _provision_backdrop_upgrade_safety_mode() {
+  if (provision_is_hostmaster_site()) {
+    return;
+  }
+  // The classic dump creates the file with fopen($path, 'x'), which FAILS on
+  // an existing file, so a dump left behind by a killed earlier backup would
+  // wedge every later upgrade of this site. Clear it first.
+  if (is_file(d()->site_path . '/database.sql')) {
+    provision_file()->unlink(d()->site_path . '/database.sql')
+      ->succeed('Removed a stale database.sql before the upgrade safety copy')
+      ->fail('Could not remove a stale database.sql before the upgrade safety copy');
+  }
+  if (!defined('SELECTED_BACKUP_MODE')) {
+    define('SELECTED_BACKUP_MODE', 'site_files_with_mysqldump');
+  }
+  drush_set_option('selected_backup_mode', 'site_files_with_mysqldump');
+  drush_set_option('backup_mode', 'site_files_with_mysqldump');
+  drush_log(dt('Upgrade source copy forced to the restorable mode: site_files_with_mysqldump'), 'info');
+}
+
+/**
  * Remove any pre-D7-style alias symlinks left in sites/ for this site.
  *
  * Cleanup for platforms verified while the major-version landmine routed

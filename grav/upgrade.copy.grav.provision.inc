@@ -151,7 +151,7 @@ function drush_provision_grav_copy_upgrade_validate($new_name = NULL, $platform 
   drush_set_option('grav_upgrade_artefact_version', $resolved['version']);
 
   // Refuse an upgrade that cannot fit before its safety copy starts: the copy and the site
-  // unpacked into the target platform, as for a migrate
+  // unpacked into the target platform, as for a clone
   // (provision_copy_task_space_preflight()).
   if (!provision_copy_task_space_preflight('upgrade', $platform, $new_name)) {
     return FALSE;

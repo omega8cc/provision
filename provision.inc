@@ -8686,7 +8686,7 @@ function provision_cli_php_target_preflight($task, $platform = NULL, $new_name =
  * to spare, which is the cheap side of that error.
  *
  * The Backdrop, Grav and Textpattern upgrades that deploy into another
- * platform make the same two copies as a migrate ('upgrade'). An upgrade in
+ * platform make the same copies as a clone ('upgrade'). An upgrade in
  * place, a rename and a Backup task of its own add only the safety copy, an
  * archive in the backups directory ('inplace-upgrade', 'rename', 'backup'),
  * sized by what the backup mode puts in it.
@@ -8780,6 +8780,7 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
   $unpack_inodes = 0;
   switch ($task) {
     case 'clone':
+    case 'upgrade':
       // The safety copy is forced restorable (self-contained, its stores packed)
       // and the deploy unpacks all of it beside the source; when the store
       // sits on another filesystem than the platform, the unshare that moves
@@ -8789,10 +8790,11 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
       $needs[] = array($source_root, $db_bytes, 0);
       $unpack_bytes = $full_bytes + $db_bytes;
       $unpack_inodes = $copy_inodes;
-      $detail[] = dt('a self-contained safety copy (@gb GB) and the unpacked clone (@gb GB)', array('@gb' => round(($full_bytes + $db_bytes) / $gb, 1)));
+      $copy = ($task == 'clone') ? 'clone' : 'upgraded copy';
+      $detail[] = dt('a self-contained safety copy (@gb GB) and the unpacked @copy (@gb GB)', array('@gb' => round(($full_bytes + $db_bytes) / $gb, 1), '@copy' => $copy));
       if (provision_path_device($store_root) !== provision_path_device($target_root)) {
         $needs[] = array($store_root, $full_bytes, $copy_inodes);
-        $detail[] = dt('the clone\'s own store on its separate filesystem (@gb GB)', array('@gb' => round($full_bytes / $gb, 1)));
+        $detail[] = dt('the @copy\'s own store on its separate filesystem (@gb GB)', array('@gb' => round($full_bytes / $gb, 1), '@copy' => $copy));
       }
       break;
 
@@ -8855,7 +8857,6 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
       $basis = dt('the safety copy is counted at what its backup mode packs: the database alone, or the site folder, its own files and private folders with it only when the mode or /data/conf/dereference_backups.conf says so, and its database when the mode carries one');
       break;
 
-    case 'upgrade':
     case 'migrate':
       // The safety copy keeps links unless a files-carrying mode was asked
       // for or the operator opted into dereferencing. With links kept, a
