@@ -177,6 +177,7 @@ function drush_provision_backdrop_provision_backup() {
   // backup). Mirrors the Drupal-layer backup.
   $packs_stores = provision_backup_packs_stores($backup_mode);
   $stores = $packs_stores ? provision_site_own_stores(d()->site_path) : array();
+  provision_backup_clear_left_tags(d()->site_path, $stores);
   $exclusion_dirs = provision_backup_walked_dirs(d()->site_path, drush_provision_backdrop_provision_backup_get_exclusion_dirs(isset($backup_mode) ? $backup_mode : NULL), $stores);
   $failed_tags = array();
   foreach ($exclusion_dirs as $exclusion_dir) {

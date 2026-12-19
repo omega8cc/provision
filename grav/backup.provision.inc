@@ -181,6 +181,7 @@ function drush_provision_grav_provision_backup() {
   // A capsule holds its files itself, so there is as a rule no store to pack.
   $packs_stores = provision_backup_packs_stores($backup_mode);
   $stores = $packs_stores ? provision_site_own_stores(d()->site_path) : array();
+  provision_backup_clear_left_tags(d()->site_path, $stores);
   $exclusion_dirs = provision_backup_walked_dirs(d()->site_path, drush_provision_grav_provision_backup_get_exclusion_dirs(), $stores);
   $failed_tags = array();
   foreach ($exclusion_dirs as $exclusion_dir) {

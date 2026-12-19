@@ -8061,6 +8061,37 @@ function provision_backup_packs_stores($backup_mode) {
 }
 
 /**
+ * Clear an exclude.tag that a run cut short left at the top of a site's files
+ * or private folder: with it there, the archive would hold the folder empty.
+ *
+ * A backup that leaves the two folders out writes its own tags after this.
+ *
+ * @param $site_path
+ *   The site folder.
+ * @param $stores
+ *   The folders packed in place of their links (provision_site_own_stores()).
+ */
+function provision_backup_clear_left_tags($site_path, $stores) {
+  foreach (array('files', 'private') as $name) {
+    $folder = rtrim($site_path, '/') . '/' . $name;
+    if (isset($stores[$name])) {
+      $folder = $stores[$name];
+    }
+    elseif (is_link($folder)) {
+      continue;
+    }
+    $tag = $folder . '/exclude.tag';
+    clearstatcache(TRUE, $tag);
+    if (is_link($tag) || !is_file($tag)) {
+      continue;
+    }
+    if (!@unlink($tag)) {
+      drush_log(dt('Could not remove @tag, which an earlier backup left behind: the @name folder is EMPTY in this backup. Remove that file by hand and take the backup again.', array('@tag' => $tag, '@name' => $name)), 'warning');
+    }
+  }
+}
+
+/**
  * Those of a backup's left-out folders that its archive would walk.
  *
  * Only a folder tar walks needs the exclude.tag that leaves its content out.
@@ -8356,12 +8387,16 @@ function _provision_site_size_operands($site_path, $with_stores) {
 
 /**
  * The total `du -s -c` printed last, or FALSE when it printed none.
+ *
+ * The total is the line whose label is no path. A run cut short by its
+ * timeout has printed the folders it finished and no total: one of those is
+ * never taken for the whole.
  */
 function _provision_du_total($output) {
   $total = FALSE;
   if (is_array($output)) {
     foreach ($output as $line) {
-      if (preg_match('/^(\d+)\s/', trim($line), $matches)) {
+      if (preg_match('/^(\d+)\s+[^\/]+$/', trim($line), $matches)) {
         $total = (float) $matches[1];
       }
     }
@@ -8836,7 +8871,7 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
     }
     $imargin = provision_inode_margin($in['total']);
     if ($in['free'] < $device['inodes'] + $imargin) {
-      drush_set_error('PROVISION_INSUFFICIENT_INODES', dt('@what needs about @need free inodes on the filesystem holding @path (@margin of them headroom) but only @free are free: every file takes an inode, so a filesystem runs out of them while df -h still shows free space (df -i shows them); free inodes first, nothing was written (the copy is counted at the site\'s files following links; /data/conf/disable_space_preflight.cnf turns this check off)', array(
+      drush_set_error('PROVISION_INSUFFICIENT_INODES', dt('@what needs about @need free inodes on the filesystem holding @path (@margin of them headroom) but only @free are free: every file takes an inode, so a filesystem runs out of them while df -h still shows free space (df -i shows them); free inodes first, nothing was written (the copy is counted with the site\'s own files and private folders; /data/conf/disable_space_preflight.cnf turns this check off)', array(
         '@what' => $what,
         '@need' => number_format($device['inodes'] + $imargin, 0, '.', ','),
         '@margin' => number_format($imargin, 0, '.', ','),
