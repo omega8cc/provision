@@ -538,14 +538,30 @@ function _provision_static_host_name($name) {
 }
 
 /**
- * Read record/carry.json; the empty carry when there is none.
+ * Write record/carry.json again when a replacement that stopped left one.
+ *
+ * The rename reads it once the site is gone, so after each run of the copy it
+ * says what the site has now, not what it had when the replacement stopped.
+ */
+function _provision_static_carry_refresh($site_path, $record) {
+  if (!is_file(_provision_static_record($site_path) . '/carry.json')) {
+    return TRUE;
+  }
+  return !empty($record) && _provision_static_carry_write($site_path, $record) !== FALSE;
+}
+
+/**
+ * Read record/carry.json; the empty carry when there is none, with 'known'
+ * telling one from a site that had nothing to carry.
  */
 function _provision_static_carry_read($site_path) {
   $carry = array('aliases' => array(), 'redirection' => '', 'ssl_enabled' => 0, 'auth' => array());
+  $known = FALSE;
   $file = _provision_static_record($site_path) . '/carry.json';
   if (is_file($file) && !is_link($file)) {
     $read = json_decode((string) @file_get_contents($file), TRUE);
     if (is_array($read)) {
+      $known = isset($read['auth']) && is_array($read['auth']);
       foreach ($carry as $key => $default) {
         if (isset($read[$key]) && gettype($read[$key]) === gettype($default)) {
           $carry[$key] = $read[$key];
@@ -554,7 +570,27 @@ function _provision_static_carry_read($site_path) {
     }
   }
   $carry['redirection'] = _provision_static_host_name($carry['redirection']);
+  $carry['known'] = $known;
   return $carry;
+}
+
+/**
+ * The options of a copy's context with the password of the site it replaces,
+ * or with none when the site had none.
+ *
+ * A password the copy alone had was for its temporary name. It stays when
+ * nothing is written down, for nothing says then that the site was open.
+ */
+function _provision_static_carry_auth($options, $carry) {
+  if ($carry['known']) {
+    foreach (array('http_basic_auth_username', 'http_basic_auth_password', 'http_basic_auth_message', 'http_basic_auth_whitelist') as $key) {
+      unset($options[$key]);
+    }
+  }
+  foreach ($carry['auth'] as $key => $value) {
+    $options[$key] = $value;
+  }
+  return $options;
 }
 
 /**

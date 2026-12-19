@@ -312,7 +312,9 @@ function provision_static_check_sample($live, $copy, $addresses, $scratch, $limi
         }
       }
       if ($why) {
-        $diff[] = $address . ': ' . implode('; ', $why);
+        // Cut here: the report cuts the whole line, and a long address would
+        // leave no room for what differs.
+        $diff[] = provision_static_text_cut($address, 110) . ': ' . implode('; ', $why);
       }
     }
     provision_static_rmtree($scratch . '/live');

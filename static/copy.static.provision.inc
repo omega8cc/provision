@@ -215,6 +215,9 @@ function drush_provision_static_copy($new_name = NULL, $platform = NULL) {
   }
   else {
     drush_log(dt('Refreshing the copy @name.', array('@name' => $new_name)), 'ok');
+    if (!_provision_static_carry_refresh($copy_path, provision_sitealias_get_record(d()->name))) {
+      return drush_set_error('PROVISION_STATIC_COPY_FAILED', dt('Could not write what carries over into the copy\'s record; the copy stays as it was.'));
+    }
   }
 
   $end = _provision_static_run($copy_path, $new_uri);

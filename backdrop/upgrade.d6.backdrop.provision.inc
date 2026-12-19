@@ -67,6 +67,11 @@ function drush_provision_backdrop_d6_upgrade_validate($new_name = NULL, $platfor
   if (!provision_refuse_stale_panel_record('upgrade')) {
     return FALSE;
   }
+  // A content folder that is a link to a place elsewhere would be shared by
+  // the two sites (provision_refuse_folder_elsewhere()).
+  if (!provision_refuse_folder_elsewhere('upgrade')) {
+    return FALSE;
+  }
 
   // The D6 -> D7 update hooks, the pinned kit and content_migrate all run
   // under the instance CLI; PHP 7.4 is the proven (and only supported)
@@ -163,7 +168,7 @@ function drush_provision_backdrop_d6_upgrade_validate($new_name = NULL, $platfor
   _provision_backdrop_d6_upgrade_kit_report($db, $db_name);
 
   // Refuse an upgrade that cannot fit before its safety copy starts: the copy and the site
-  // unpacked into the Drupal 7 platform, as for a migrate
+  // unpacked into the Drupal 7 platform, as for a clone
   // (provision_copy_task_space_preflight()).
   if (!provision_copy_task_space_preflight('upgrade', $platform, $new_name)) {
     return FALSE;
@@ -296,9 +301,11 @@ function _provision_backdrop_d6_upgrade_kit_report($db, $db_name) {
 /**
  * Implements drush_hook_pre_COMMAND() (doubled name — not collapsed).
  *
- * Take the source backup: live, never taken offline (clone semantics).
+ * Take the source backup: live, never taken offline (clone semantics), with
+ * the site's files and its database in it.
  */
 function drush_provision_backdrop_pre_provision_backdrop_d6_upgrade($new_name = NULL, $platform = NULL) {
+  _provision_backdrop_upgrade_safety_mode();
   drush_log(dt('Invoking drush provision-backup in drush_provision_backdrop_pre_provision_backdrop_d6_upgrade'));
   // One flow at a time owns the account's dump store and its flag: a
   // second waits here for the first to end (provision_internal_flag_set()).
@@ -309,13 +316,30 @@ function drush_provision_backdrop_pre_provision_backdrop_d6_upgrade($new_name = 
 }
 
 /**
+ * Implements drush_hook_pre_COMMAND_rollback().
+ *
+ * The panel lists the safety copy only of an upgrade that came through. One
+ * as large as the site, left by every failed try, would take the next try's
+ * room.
+ */
+function drush_provision_backdrop_pre_provision_backdrop_d6_upgrade_rollback($new_name = NULL, $platform = NULL) {
+  $backup_file = drush_get_option('backup_file');
+  if (!empty($backup_file) && is_file($backup_file)) {
+    provision_file()->unlink($backup_file)
+      ->succeed('Removed unused upgrade site package')
+      ->fail('Could not remove unused upgrade site package');
+  }
+  provision_internal_flag_clear('Internal-DB-Backup Flag-File in rollback');
+}
+
+/**
  * Implements drush_hook_COMMAND() (collapsed name).
  *
  * Orchestration, mirroring the VM-proven provision-backdrop-upgrade command
  * hook: save the target alias, deploy the backup with the d6_d7_upgrade
- * option (the deploy converts the copy database to Drupal 7), unshare the
- * native files store, stage + enable the pinned kit, run the kit schema
- * updates, migrate the CCK data hard-gated, verify.
+ * option (the deploy converts the copy database to Drupal 7), move the copy's
+ * files into its native store, stage + enable the pinned kit, run the kit
+ * schema updates, migrate the CCK data hard-gated, verify.
  */
 function drush_provision_backdrop_d6_upgrade($new_name = NULL, $platform = NULL) {
   drush_set_option('old_platform', d()->platform->name);
@@ -420,23 +444,25 @@ function drush_provision_backdrop_d6_upgrade($new_name = NULL, $platform = NULL)
   );
   drush_command_invoke_all_ref('provision_deploy_options_alter', $deploy_options, 'backdrop_d6_upgrade');
 
-  // The safety copy took its time; the unpacked copy must still fit. This
-  // lineage keeps its archive on a later failure (its rollbacks remove only
-  // the flag), but one refused here was never used: it goes, or a retry
-  // would find its room taken by it.
+  // The deploy runs as a separate process: it is told the mode the safety
+  // copy was made in, or it would look for the dump elsewhere. After the alter
+  // hook, so no contributed alter can drop it (see
+  // platform/clone.provision.inc).
+  $resolved_backup_mode = provision_backup_mode_resolve();
+  if (!empty($resolved_backup_mode)) {
+    $deploy_options['selected_backup_mode'] = $resolved_backup_mode;
+  }
+
+  // The safety copy took its time; the unpacked copy must still fit.
   if (!provision_copy_task_space_recheck('Upgrade of ' . d()->uri)) {
-    provision_file()->unlink(drush_get_option('backup_file'))
-      ->succeed('Removed the unused upgrade safety copy')
-      ->fail('Could not remove the unused upgrade safety copy');
     return FALSE;
   }
 
   provision_backend_invoke($new_name, 'provision-deploy', array(drush_get_option('backup_file')), $deploy_options);
 
   if (!drush_get_error()) {
-    // Give the copy its OWN native files/private store BEFORE the contrib
-    // leg, so every write from here on lands in the copy's store, never the
-    // source's.
+    // The copy has files and private folders of its own from the deploy on.
+    // Move them into its native store before the contrib leg writes to them.
     _provision_drupal_native_symlink($options['uri'], TRUE);
 
     // Stage the pinned D7 kit projects into the copy's site dir from the

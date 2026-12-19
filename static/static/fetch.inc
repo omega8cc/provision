@@ -803,7 +803,9 @@ function provision_static_queue_fields($line, $job) {
 
 /**
  * A content type reduced to what a copy can keep: the media type, with the
- * XML and JSON families each read as one.
+ * XML, JSON and JavaScript families each read as one. Drupal sends a script
+ * it has just built as text/javascript, and nginx the same file, from then
+ * on, as application/javascript.
  */
 function provision_static_ctype_family($ctype) {
   $t = strtolower(trim((string) strtok((string) $ctype, ';')));
@@ -812,6 +814,9 @@ function provision_static_ctype_family($ctype) {
   }
   if (strpos($t, 'json') !== FALSE) {
     return 'json';
+  }
+  if (preg_match('~^(?:text|application)/(?:x-)?(?:java|ecma)script$~D', $t)) {
+    return 'javascript';
   }
   return $t;
 }

@@ -475,9 +475,9 @@ function _provision_grav_internal_backup_flag($on) {
  *
  * A safety copy is registered in the panel as a real backup of the site, so
  * it must restore everything the site has: a site on the 'none' server is
- * files only (site_files_without_db_backup, the label that tells the truth
- * and whose tar dereferences), a site with a database carries its dump inside
- * the archive (site_files_with_mysqldump, the Textpattern contract). The
+ * files only (site_files_without_db_backup, the label that tells the truth),
+ * a site with a database carries its dump inside the archive
+ * (site_files_with_mysqldump, the Textpattern contract). The
  * classic dump creates database.sql with fopen('x'), which fails on a file a
  * killed earlier backup left behind, so that goes first. $internal raises the
  * internal-backup flag for a copy that feeds a deploy (clone, restore,
@@ -1686,6 +1686,36 @@ function _provision_grav_seed_secrets($site_path, $uri, $rotate = FALSE) {
  */
 function _provision_grav_writable_dirs() {
   return array('user', 'cache', 'logs', 'tmp', 'backup', 'images', 'assets');
+}
+
+/**
+ * The folders of a capsule that a copy of the site needs for itself.
+ *
+ * Its deploy writes to user/accounts, user/config, user/data and user/env, a
+ * plugin or theme updated in one site would be so in the other, and Grav
+ * removes the oldest archive in backup/ (provision_refuse_folder_elsewhere()).
+ * Under user/ they are the names _provision_grav_user_own_name() knows.
+ */
+function _provision_grav_own_folders() {
+  return array_merge(_provision_grav_writable_dirs(), array(
+    'user/accounts',
+    'user/blueprints',
+    'user/config',
+    'user/data',
+    'user/env',
+    'user/images',
+    'user/languages',
+    'user/pages',
+    'user/plugins',
+    'user/themes',
+  ));
+}
+
+/**
+ * Those of them that hold content and settings: the rest is in no backup.
+ */
+function _provision_grav_content_folders() {
+  return array_values(array_diff(_provision_grav_own_folders(), array('cache', 'logs', 'tmp', 'backup')));
 }
 
 /**
