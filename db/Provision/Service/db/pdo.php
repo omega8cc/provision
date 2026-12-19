@@ -72,10 +72,12 @@ class Provision_Service_db_pdo extends Provision_Service_db {
    * certificate and that it names the host it connects to; a server whose
    * certificate does not check refuses the link instead of taking it plain.
    * A PHP below 7.2 cannot open that TLS, so its link stays as it was, with a
-   * warning.
+   * warning. $host is another host than this service's own.
    */
-  function tls_options(&$options) {
-    $host = isset($this->creds['host']) ? $this->creds['host'] : '';
+  function tls_options(&$options, $host = NULL) {
+    if ($host === NULL) {
+      $host = isset($this->creds['host']) ? $this->creds['host'] : '';
+    }
     $ca = function_exists('provision_db_tls_ca') ? provision_db_tls_ca($host) : FALSE;
     if ($ca === FALSE) {
       return;
@@ -174,5 +176,95 @@ class Provision_Service_db_pdo extends Provision_Service_db {
       return FALSE;
     }
   }
-}
 
+  /**
+   * What the server answers a login that opens a database.
+   *
+   * @return int
+   *   0 when it opens, the error's number, or -1 for an error without one.
+   */
+  function login_answer($host, $port, $user, $pass, $name) {
+    $dsn = sprintf('%s:host=%s', $this->PDO_type, $host);
+    if ((int) $port > 0) {
+      $dsn .= ';port=' . (int) $port;
+    }
+    $dsn .= ';dbname=' . $name;
+    $options = array(PDO::ATTR_TIMEOUT => 10);
+    if (defined('PDO::MYSQL_ATTR_GET_SERVER_PUBLIC_KEY')) {
+      $options[PDO::MYSQL_ATTR_GET_SERVER_PUBLIC_KEY] = TRUE;
+    }
+    $this->tls_options($options, $host);
+    drush_command_invoke_all_ref('provision_db_options_alter', $options, $dsn);
+    try {
+      // An authentication method this PHP lacks is a PHP warning as well.
+      $conn = @new PDO($dsn, $user, $pass, $options);
+      $conn = NULL;
+      return 0;
+    }
+    catch (PDOException $e) {
+      $code = (int) $e->getCode();
+      return $code > 0 ? $code : -1;
+    }
+  }
+
+  /**
+   * Whether the server refuses a site's recorded login to its own database on
+   * every way the site could take (see provision_db_login_refused()).
+   *
+   * The drop and the dump run on this service's server. A host the site
+   * records that is another one (the old name of a box that was renamed, the
+   * server an account was moved from) has no say about the database here.
+   *
+   * Behind ProxySQL, which refuses a login it does not know by itself, the
+   * database server behind it is asked as well; where that one is not known,
+   * nothing is refused.
+   *
+   * @param array $creds
+   *   The db_* values the site's drushrc.php records.
+   */
+  function site_login_refused($creds) {
+    $host = empty($creds['db_host']) ? 'localhost' : $creds['db_host'];
+    $port = empty($creds['db_port']) ? $this->server->db_port : $creds['db_port'];
+    $own = empty($this->creds['host']) ? 'localhost' : $this->creds['host'];
+    $names = array(strtolower($own));
+    if (!empty($this->server->remote_host)) {
+      $names[] = strtolower($this->server->remote_host);
+    }
+    $ways = array($own . ' ' . $this->server->db_port => array($own, $this->server->db_port));
+    if (in_array(strtolower($host), $names, TRUE) || (provision_is_local_host($host) && provision_is_local_host($own))) {
+      $ways[$host . ' ' . $port] = array($host, $port);
+    }
+    else {
+      $port = $this->server->db_port;
+    }
+    if ((string) $port === '6033' || (string) $this->server->db_port === '6033') {
+      $writer_node_ip = '';
+      if (is_readable('/opt/tools/drush/proxysql_adm_pwd.inc')) {
+        include('/opt/tools/drush/proxysql_adm_pwd.inc');
+      }
+      if (empty($writer_node_ip)) {
+        return FALSE;
+      }
+      $ways[$writer_node_ip . ' 3306'] = array($writer_node_ip, '3306');
+    }
+    elseif (provision_is_local_host($own)) {
+      // PDO takes localhost for the socket, whatever the port.
+      $ways['localhost ' . $port] = array('localhost', $port);
+      $ways['127.0.0.1 ' . $port] = array('127.0.0.1', $port);
+    }
+    $logins = array(array($creds['db_user'], $creds['db_passwd']));
+    $decoded = array(urldecode($creds['db_user']), urldecode($creds['db_passwd']));
+    if ($decoded !== $logins[0]) {
+      $logins[] = $decoded;
+    }
+    foreach ($ways as $way) {
+      foreach ($logins as $login) {
+        $answer = $this->login_answer($way[0], $way[1], $login[0], $login[1], $creds['db_name']);
+        if ($answer !== 1045 && $answer !== 1044) {
+          return FALSE;
+        }
+      }
+    }
+    return TRUE;
+  }
+}

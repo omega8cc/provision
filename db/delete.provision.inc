@@ -3,6 +3,8 @@
 function drush_db_provision_delete_validate() {
   if (d()->type === 'site') {
     d()->service('db')->connect();
+    // Asked while the site's files are there, for the backup and the drop.
+    provision_db_login_refused();
   }
 }
 
