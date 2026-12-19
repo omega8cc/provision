@@ -8006,41 +8006,526 @@ function provision_log_tar_output($output, $prefix, $type = 'error', $cap = 20) 
 }
 
 /**
- * Measure a site directory in bytes, following links when asked.
+ * The account's own folders behind a site's files and private links.
  *
- * With $follow_links the figure is what an archive made with tar's -h sees:
- * the per-account store behind the files/private links, an attached mount,
- * everything. Without it, what a link-preserving archive packs. Both come
- * from one `du -s` (stat only, seconds even for a store of a few hundred
- * thousand files), bounded by a timeout so a pathological tree cannot stall
- * the task. Unreadable corners make du exit non-zero while it still prints
- * its total, so the total is taken whatever the exit code.
+ * A site's files and private are links into the account's files store, and a
+ * backup that carries the site's files packs the folder each one leads to in
+ * place of the link: with the two links alone it could not restore the site.
+ * Only a folder of the account's own store counts, the one in its home or the
+ * one on attached storage (_provision_drupal_in_own_store()); a folder shared
+ * between two sites of the account is in that store too. A link that leads
+ * anywhere else, or nowhere, is not listed: it stays a link. A files or
+ * private that is a plain folder is not listed either, as it lies in the site
+ * folder itself.
+ *
+ * The archive and the disk space check both take their folders from here, so
+ * the two cannot differ.
+ *
+ * @param $site_path
+ *   The site folder.
+ *
+ * @return
+ *   An array with 'files', 'private', both or neither as keys, each with the
+ *   folder its link was resolved to.
+ */
+function provision_site_own_stores($site_path) {
+  $aegir_root = d('@server_master')->aegir_root;
+  $stores = array();
+  clearstatcache(TRUE);
+  foreach (array('files', 'private') as $name) {
+    $link = rtrim($site_path, '/') . '/' . $name;
+    if (!is_link($link)) {
+      continue;
+    }
+    $folder = realpath($link);
+    if ($folder !== FALSE && is_dir($folder) && _provision_drupal_in_own_store($folder, $aegir_root)) {
+      $stores[$name] = $folder;
+    }
+  }
+  return $stores;
+}
+
+/**
+ * The content folders of a site that an archive of it does not hold.
+ *
+ * Such a folder is a link to a place outside the site that is not one of the
+ * stores packed with it, or to a place that is not there. The archive keeps
+ * the link alone, and a site made from the archive would use the same folder
+ * as the site it was made from. A relative link to a place the archive holds
+ * is not listed.
+ *
+ * @param $site_path
+ *   The site folder.
+ * @param $stores
+ *   The folders packed in place of their links (provision_site_own_stores()).
+ * @param $folders
+ *   The content folders to look at, relative to the site folder.
+ * @param $copy
+ *   TRUE for an archive a second site is made from. A link that leaves the
+ *   site folder and comes back to it by the site's name (../<site>/media)
+ *   leads to this site from there too, so it is listed.
+ *
+ * @return
+ *   An array: folder => what its link says.
+ */
+function provision_site_folders_elsewhere($site_path, $stores, $folders = array('files', 'private'), $copy = FALSE) {
+  $site_path = rtrim($site_path, '/');
+  list($roots, $names) = _provision_backup_roots($site_path, $stores);
+  $elsewhere = array();
+  foreach ($folders as $name) {
+    if (isset($stores[$name]) || !is_link($site_path . '/' . $name)) {
+      continue;
+    }
+    $target = (string) readlink($site_path . '/' . $name);
+    if (!_provision_backup_link_holds($roots, $names, '.', $name, $target, $copy)) {
+      $elsewhere[$name] = $target;
+    }
+  }
+  return $elsewhere;
+}
+
+/**
+ * Refuse to make a second site that would share a folder with the first.
+ *
+ * For every task that makes a copy of a site (Clone, and the upgrades that
+ * leave the site in place): its archive keeps a link to a folder elsewhere as
+ * a link (provision_site_folders_elsewhere()), so what is added, changed or
+ * deleted in one site would be so in the other. Called from the task's
+ * validate, before it changes anything.
+ *
+ * A Backup is not refused, it names the folder in its log. A Migrate and a
+ * Rename move one site and leave no second one.
+ *
+ * @param $task
+ *   The task's name, for the message.
+ * @param $folders
+ *   The content folders to look at, relative to the site folder.
+ *
+ * @return
+ *   TRUE when the task may go on, FALSE when it was refused.
+ */
+function provision_refuse_folder_elsewhere($task, $folders = array('files', 'private')) {
+  if (d()->type !== 'site' || provision_is_hostmaster_site()) {
+    return TRUE;
+  }
+  $site_path = rtrim(d()->site_path, '/');
+  $elsewhere = provision_site_folders_elsewhere($site_path, provision_site_own_stores($site_path), $folders, TRUE);
+  foreach ($elsewhere as $name => $target) {
+    $args = array('@path' => $site_path . '/' . $name, '@target' => _provision_backup_log_name($target), '@task' => $task);
+    if (is_dir($site_path . '/' . $name)) {
+      drush_set_error('PROVISION_FOLDER_ELSEWHERE', dt('@path is a link to @target. The @task copies the link, not what it leads to, so the new site would use the same folder as this one. Put the folder itself in the place of the link, then run the task again.', $args));
+    }
+    else {
+      drush_set_error('PROVISION_FOLDER_ELSEWHERE', dt('@path is a link to @target, and there is no folder at that place now. The @task copies the link, not what it leads to, so the new site would have no such folder, or use the same one as this site. Make the storage it leads to available, or put the folder itself in the place of the link, then run the task again.', $args));
+    }
+  }
+  return empty($elsewhere);
+}
+
+/**
+ * Whether a backup in this mode packs the site's own files and private
+ * folders in place of their links (provision_site_own_stores()).
+ *
+ * The two modes that carry the site's files always do. Every other backup
+ * keeps the links, unless /data/conf/dereference_backups.conf asks for the
+ * content there too; /data/conf/force_symlinks.conf overrules that one.
+ */
+function provision_backup_packs_stores($backup_mode) {
+  if ($backup_mode == 'site_files_with_mysqldump' || $backup_mode == 'site_files_without_db_backup') {
+    return TRUE;
+  }
+  return is_file('/data/conf/dereference_backups.conf') && !is_file('/data/conf/force_symlinks.conf');
+}
+
+/**
+ * Clear an exclude.tag that a run cut short left at the top of a site's files
+ * or private folder: with it there, the archive would hold the folder empty.
+ *
+ * A backup that leaves the two folders out writes its own tags after this.
+ *
+ * @param $site_path
+ *   The site folder.
+ * @param $stores
+ *   The folders packed in place of their links (provision_site_own_stores()).
+ */
+function provision_backup_clear_left_tags($site_path, $stores) {
+  foreach (array('files', 'private') as $name) {
+    $folder = rtrim($site_path, '/') . '/' . $name;
+    if (isset($stores[$name])) {
+      $folder = $stores[$name];
+    }
+    elseif (is_link($folder)) {
+      continue;
+    }
+    $tag = $folder . '/exclude.tag';
+    clearstatcache(TRUE, $tag);
+    if (is_link($tag) || !is_file($tag)) {
+      continue;
+    }
+    if (!@unlink($tag)) {
+      drush_log(dt('Could not remove @tag, which an earlier backup left behind: the @name folder is EMPTY in this backup. Remove that file by hand and take the backup again.', array('@tag' => $tag, '@name' => $name)), 'warning');
+    }
+  }
+}
+
+/**
+ * Those of a backup's left-out folders that its archive would walk.
+ *
+ * Only a folder tar walks needs the exclude.tag that leaves its content out.
+ * One behind a link the archive keeps as a link does not, and whatever that
+ * link leads to is not the site's to write a tag into.
+ *
+ * @param $site_path
+ *   The site folder.
+ * @param $dirs
+ *   The folders to leave out, relative to it ('./files/css').
+ * @param $stores
+ *   The folders packed in place of their links (provision_site_own_stores()),
+ *   or an empty array when the archive keeps the links.
+ *
+ * @return
+ *   An array of the folders that are there and are walked: './files/css' =>
+ *   its absolute path, in the store when files is packed from there.
+ */
+function provision_backup_walked_dirs($site_path, $dirs, $stores) {
+  $walked = array();
+  foreach ($dirs as $dir) {
+    $name = '.';
+    $at = rtrim($site_path, '/');
+    foreach (explode('/', $dir) as $part) {
+      if ($part === '' || $part === '.') {
+        continue;
+      }
+      $name .= '/' . $part;
+      $at .= '/' . $part;
+      if (is_link($at)) {
+        $top = substr($name, 2);
+        if (!isset($stores[$top])) {
+          continue 2;
+        }
+        $at = $stores[$top];
+      }
+    }
+    if (is_dir($at)) {
+      $walked[$name] = $at;
+    }
+  }
+  return $walked;
+}
+
+/**
+ * The packed folders as tar and find are given them: 'files' => '/./<folder>',
+ * 'private' => '/././<folder>'.
+ *
+ * Each is spelled with one more '/.' than the one before. The two can be the
+ * same folder, or one can lie in the other, and the spelling is what tells
+ * which of them a path was reached through.
+ */
+function _provision_backup_store_operands($stores) {
+  $operands = array();
+  $spell = '';
+  foreach ($stores as $name => $folder) {
+    $spell .= '/.';
+    $operands[$name] = $spell . $folder;
+  }
+  return $operands;
+}
+
+/**
+ * The tar command that archives a site folder, run from inside it.
+ *
+ * No link is ever followed. Each folder in $stores is packed under the name
+ * of its link, ./files/... or ./private/..., from the path it was resolved
+ * to, so a link changed after that is not read again. Link targets are stored
+ * untouched (the S flag), a hard link inside a store keeps its partner, and
+ * every member name starts with ./ as the Restore and Clone tasks expect.
+ *
+ * @param $backup_file
+ *   The archive; its suffix picks the compression.
+ * @param $stores
+ *   The folders packed in place of their links (provision_site_own_stores()),
+ *   or an empty array to keep the links. Their paths hold only letters,
+ *   digits, '.', '_', '/' and '-', so a dot is all there is to escape.
+ *
+ * @return
+ *   The command, with one %s for the archive's path.
+ */
+function provision_backup_tar_command($backup_file, $stores) {
+  $compress = '';
+  if (substr($backup_file, -2) == 'gz') {
+    $compress = ' -z';
+  }
+  elseif (substr($backup_file, -3) == 'bz2') {
+    $compress = ' -j';
+  }
+  elseif (substr($backup_file, -2) == 'xz') {
+    $compress = ' -J';
+  }
+  elseif (substr($backup_file, -3) == 'lz4') {
+    $compress = ' -I lz4';
+  }
+  elseif (substr($backup_file, -3) == 'zst') {
+    $compress = ' -I zstd';
+  }
+  $command = 'tar -c -p' . $compress . ' -f %s --exclude-tag=exclude.tag';
+  $operands = _provision_backup_store_operands($stores);
+  if ($operands) {
+    $command .= ' -P';
+    foreach ($operands as $name => $operand) {
+      $command .= " --transform='s,^" . str_replace('.', '\.', $operand) . '(/|$),./' . $name . "\\1,xS'";
+    }
+    $command .= ' --anchored';
+    foreach (array_keys($operands) as $name) {
+      $command .= ' --exclude=./' . $name;
+    }
+  }
+  return $command . ' .' . ($operands ? ' ' . implode(' ', $operands) : '');
+}
+
+/**
+ * The folders an archive is made of, for a look at the links in them.
+ *
+ * @return
+ *   Two arrays with the same keys, the start points of a search run in the
+ *   site folder: the folder each one is, and its name in the archive.
+ */
+function _provision_backup_roots($site_path, $stores) {
+  $roots = array('.' => realpath($site_path));
+  $names = array('.' => '.');
+  foreach (_provision_backup_store_operands($stores) as $name => $operand) {
+    $roots[$operand] = $stores[$name];
+    $names[$operand] = './' . $name;
+  }
+  return array($roots, $names);
+}
+
+/**
+ * Name in the task log the links an archive keeps as links.
+ *
+ * For a backup that packs the site's files (provision_backup_packs_stores()).
+ * A relative link that leads to a place in the same packed folder is not
+ * named, nor is one that leads to another packed folder by a path the archive
+ * holds as well (themes/x/logo.png to ../../files/logo.png): both work in the
+ * archive as they do on the site. What any other link leads to is not in the
+ * archive, and the owner of the site is told so. The archive does not depend
+ * on this list. A whole content folder that is such a link has a line of its
+ * own, which stands also when the search for the others fails.
+ *
+ * @param $site_path
+ *   The site folder.
+ * @param $stores
+ *   The folders packed in place of their links (provision_site_own_stores()).
+ * @param $walked
+ *   The folders left out (provision_backup_walked_dirs()): a link in there is
+ *   in no archive.
+ * @param $folders
+ *   The site's content folders (provision_site_folders_elsewhere()).
+ * @param $cap
+ *   Links named before the rest is given as a count.
+ *
+ * @return
+ *   How many links there are to name, or FALSE when they could not be listed.
+ */
+function provision_backup_log_kept_links($site_path, $stores, $walked, $folders = array('files', 'private'), $cap = 20) {
+  $site_path = rtrim($site_path, '/');
+  $operands = _provision_backup_store_operands($stores);
+  list($roots, $names) = _provision_backup_roots($site_path, $stores);
+  $prune = array();
+  $kept = array();
+  $count = 0;
+  foreach (provision_site_folders_elsewhere($site_path, $stores, $folders) as $name => $target) {
+    drush_log(dt('BACKUP/FOLDER This backup does not hold the site\'s @name folder: it is a link to @target, and what it leads to is not in this backup.', array('@name' => $name, '@target' => _provision_backup_log_name($target))), 'warning');
+    $count++;
+  }
+  foreach (array_unique(array_merge(array_keys($stores), $folders)) as $name) {
+    if (is_link($site_path . '/' . $name)) {
+      $prune[] = './' . $name;
+    }
+  }
+  foreach (array_keys($walked) as $dir) {
+    $parts = explode('/', $dir, 3);
+    $rest = isset($parts[2]) ? '/' . $parts[2] : '';
+    $prune[] = isset($operands[$parts[1]]) ? $operands[$parts[1]] . $rest : $dir;
+  }
+  $command = 'timeout 300 find -P';
+  foreach (array_keys($roots) as $start) {
+    $command .= ' ' . escapeshellarg($start);
+  }
+  $command .= ' -ignore_readdir_race';
+  if ($prune) {
+    $tests = array();
+    foreach ($prune as $path) {
+      $tests[] = '-path ' . escapeshellarg(_provision_glob_quote($path));
+    }
+    $command .= ' \( ' . implode(' -o ', $tests) . ' \) -prune -o';
+  }
+  $command .= " -type l -printf '%H\\0%P\\0%l\\0'";
+  // Read as a stream: a name may hold anything but a NUL, a newline too.
+  $pipes = array();
+  $proc = proc_open($command, array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes, $site_path);
+  $rc = -1;
+  $left = '';
+  $more = 0;
+  $record = array();
+  if (is_resource($proc)) {
+    while (!feof($pipes[1])) {
+      $parts = explode("\0", $left . fread($pipes[1], 65536));
+      $left = array_pop($parts);
+      foreach ($parts as $part) {
+        $record[] = $part;
+        if (count($record) < 3) {
+          continue;
+        }
+        list($start, $path, $target) = $record;
+        $record = array();
+        if (!isset($roots[$start]) || _provision_backup_link_holds($roots, $names, $start, $path, $target)) {
+          continue;
+        }
+        $count++;
+        if (count($kept) < $cap) {
+          $kept[] = array($names[$start] . '/' . $path, $target);
+        }
+        else {
+          $more++;
+        }
+      }
+    }
+    fclose($pipes[1]);
+    $rc = proc_close($proc);
+  }
+  if ($rc !== 0 || $left !== '' || $record) {
+    drush_log(dt('BACKUP/LINKS the links in this site were not listed (@why). The backup goes on: a link in it is kept as a link, and what it leads to outside the site\'s own files is not in this backup.', array('@why' => ($rc === 124) ? dt('the search ran out of time') : dt('the search failed'))), 'warning');
+    return FALSE;
+  }
+  foreach ($kept as $link) {
+    drush_log(dt('BACKUP/LINKS @path -> @target is kept as a link; what it leads to is not in this backup', array('@path' => _provision_backup_log_name($link[0]), '@target' => _provision_backup_log_name($link[1]))), 'warning');
+  }
+  if ($more > 0) {
+    drush_log(dt('BACKUP/LINKS ... and @n more kept as links, not named here', array('@n' => $more)), 'warning');
+  }
+  return $count;
+}
+
+/**
+ * Whether a link leads, in the archive as on the site, to a place it holds.
+ *
+ * @param $roots
+ *   The packed folders: start point of the walk => the folder.
+ * @param $names
+ *   The same start points => their names in the archive.
+ * @param $start
+ *   The start point the link was found under.
+ * @param $path
+ *   The link, relative to it.
+ * @param $target
+ *   What the link says.
+ * @param $copy
+ *   TRUE when the archive becomes a site of another name: a path that leaves
+ *   the packed folder and comes back to it by name does not hold there.
+ */
+function _provision_backup_link_holds($roots, $names, $start, $path, $target, $copy = FALSE) {
+  if ($path === '' || $target === '' || $target[0] === '/') {
+    return FALSE;
+  }
+  $to = realpath(dirname($roots[$start] . '/' . $path) . '/' . $target);
+  if ($to === FALSE) {
+    return FALSE;
+  }
+  // Whether the path the link takes stays inside the archive.
+  $depth = 0;
+  $stays = TRUE;
+  foreach (explode('/', dirname($names[$start] . '/' . $path) . '/' . $target) as $part) {
+    if ($part === '..') {
+      $depth--;
+      if ($depth < 0) {
+        $stays = FALSE;
+        break;
+      }
+    }
+    elseif ($part !== '' && $part !== '.') {
+      $depth++;
+    }
+  }
+  foreach ($roots as $key => $root) {
+    if (($to === $root || strpos($to, $root . '/') === 0) && ($stays || ($key === $start && !$copy))) {
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+/**
+ * A file name as the task log can carry it: a control character, a byte that
+ * is not UTF-8 and a character MySQL's three-byte utf8 cannot store each
+ * become a question mark. One such byte would keep the whole line out.
+ */
+function _provision_backup_log_name($name) {
+  if (preg_match('//u', $name)) {
+    return preg_replace('/[\x00-\x1F\x7F-\x{9F}\x{10000}-\x{10FFFF}]/u', '?', $name);
+  }
+  return preg_replace('/[^\x20-\x7E]/', '?', $name);
+}
+
+/**
+ * The folders a site's size is the sum of, escaped for the shell: the site
+ * folder, and the stores its files and private links lead to when asked.
+ */
+function _provision_site_size_operands($site_path, $with_stores) {
+  // '/.' measures the folder also where the site folder itself is a link.
+  $folders = array(rtrim($site_path, '/') . '/.');
+  if ($with_stores) {
+    $folders = array_merge($folders, array_values(provision_site_own_stores($site_path)));
+  }
+  return implode(' ', array_map('drush_escapeshellarg', $folders));
+}
+
+/**
+ * The total `du -s -c` printed last, or FALSE when it printed none.
+ *
+ * The total is the line whose label is no path. A run cut short by its
+ * timeout has printed the folders it finished and no total: one of those is
+ * never taken for the whole.
+ */
+function _provision_du_total($output) {
+  $total = FALSE;
+  if (is_array($output)) {
+    foreach ($output as $line) {
+      if (preg_match('/^(\d+)\s+[^\/]+$/', trim($line), $matches)) {
+        $total = (float) $matches[1];
+      }
+    }
+  }
+  return $total;
+}
+
+/**
+ * Measure a site directory in bytes, with its own files stores when asked.
+ *
+ * With $with_stores the figure is what an archive that carries the site's
+ * files holds: the site folder and the account's own folders behind the files
+ * and private links (provision_site_own_stores()), an attached mount
+ * included. Without it, what an archive that keeps the links packs. No other
+ * link is followed in either. Both come from one `du -s` (stat only, seconds
+ * even for a store of a few hundred thousand files; a folder given twice is
+ * counted once, as tar stores it once), bounded by a timeout so a
+ * pathological tree cannot stall the task. Unreadable corners make du exit
+ * non-zero while it still prints its total, so the total is taken whatever
+ * the exit code.
  *
  * @return
  *   Bytes, or FALSE when the directory could not be measured: the caller then
  *   skips its check rather than refuse on a guess.
  */
-function provision_site_bytes($site_path, $follow_links = TRUE) {
+function provision_site_bytes($site_path, $with_stores = TRUE) {
   if (empty($site_path) || !is_dir($site_path)) {
     return FALSE;
   }
-  $command = $follow_links ? 'timeout 900 du -s -L --block-size=1 -- %s' : 'timeout 900 du -s --block-size=1 -- %s';
-  drush_shell_exec($command, $site_path);
-  $output = drush_shell_exec_output();
-  if (!is_array($output)) {
-    return FALSE;
-  }
-  $bytes = FALSE;
-  foreach ($output as $line) {
-    if (preg_match('/^(\d+)\s/', trim($line), $matches)) {
-      $bytes = (float) $matches[1];
-    }
-  }
-  return $bytes;
+  drush_shell_exec('timeout 900 du -s -c --block-size=1 -- ' . _provision_site_size_operands($site_path, $with_stores));
+  return _provision_du_total(drush_shell_exec_output());
 }
 
 /**
- * Count the inodes of a site directory, following links when asked.
+ * Count the inodes of a site directory, with its own files stores when asked.
  *
  * Every file, directory and link takes an inode, so this is how many the
  * unpacked copy of the site needs. The same walk as provision_site_bytes
@@ -8051,23 +8536,12 @@ function provision_site_bytes($site_path, $follow_links = TRUE) {
  *   The count, or FALSE when the directory could not be measured: the caller
  *   then skips its inode check rather than refuse on a guess.
  */
-function provision_site_inodes($site_path, $follow_links = TRUE) {
+function provision_site_inodes($site_path, $with_stores = TRUE) {
   if (empty($site_path) || !is_dir($site_path)) {
     return FALSE;
   }
-  $command = $follow_links ? 'timeout 900 du -s -L --inodes -- %s' : 'timeout 900 du -s --inodes -- %s';
-  drush_shell_exec($command, $site_path);
-  $output = drush_shell_exec_output();
-  if (!is_array($output)) {
-    return FALSE;
-  }
-  $inodes = FALSE;
-  foreach ($output as $line) {
-    if (preg_match('/^(\d+)\s/', trim($line), $matches)) {
-      $inodes = (float) $matches[1];
-    }
-  }
-  return $inodes;
+  drush_shell_exec('timeout 900 du -s -c --inodes -- ' . _provision_site_size_operands($site_path, $with_stores));
+  return _provision_du_total(drush_shell_exec_output());
 }
 
 /**
@@ -8212,7 +8686,7 @@ function provision_cli_php_target_preflight($task, $platform = NULL, $new_name =
  * to spare, which is the cheap side of that error.
  *
  * The Backdrop, Grav and Textpattern upgrades that deploy into another
- * platform make the same two copies as a migrate ('upgrade'). An upgrade in
+ * platform make the same copies as a clone ('upgrade'). An upgrade in
  * place, a rename and a Backup task of its own add only the safety copy, an
  * archive in the backups directory ('inplace-upgrade', 'rename', 'backup'),
  * sized by what the backup mode puts in it.
@@ -8258,7 +8732,7 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
   if ($full_bytes === FALSE) {
     // Fail open, loudly: a refusal on a guess would be the worse error, and
     // the extraction's own floor still stands.
-    drush_log(dt('SPACE/PREFLIGHT @what: @path could not be measured within the bound, so the space check is SKIPPED; make sure the copies fit (about twice the site\'s size following links)', array('@what' => $what, '@path' => $site_path)), 'warning');
+    drush_log(dt('SPACE/PREFLIGHT @what: @path could not be measured within the bound, so the space check is SKIPPED; make sure the copies fit (about twice the site\'s size with its files)', array('@what' => $what, '@path' => $site_path)), 'warning');
     return TRUE;
   }
   // The volatile cache directories are tagged out of every archive and so
@@ -8274,8 +8748,8 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
   $excluded_inodes = 0;
   // Every file of the unpacked copy takes an inode, and a filesystem runs
   // out of them while df -h still shows free space: the copy is counted in
-  // files as well, on the same terms (links followed, cache directories
-  // left out). Unmeasured, the inode side is skipped, never refused. An
+  // files as well, on the same terms (its own stores counted, cache
+  // directories left out). Unmeasured, the inode side is skipped, never refused. An
   // archive is one file, so the tasks that add only their safety copy skip
   // the count.
   $archive_only = in_array($task, array('backup', 'rename', 'inplace-upgrade'), TRUE);
@@ -8301,12 +8775,13 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
   $db_bytes = $archive_only ? 0 : provision_site_database_bytes();
   $needs = array();
   $detail = array();
-  $basis = dt('every copy is counted at the site\'s full size following links, or at the archive\'s size when that is larger');
+  $basis = dt('every copy is counted at the site\'s full size with its own files and private folders, or at the archive\'s size when that is larger');
   $unpack_bytes = 0;
   $unpack_inodes = 0;
   switch ($task) {
     case 'clone':
-      // The safety copy is forced restorable (self-contained, links followed)
+    case 'upgrade':
+      // The safety copy is forced restorable (self-contained, its stores packed)
       // and the deploy unpacks all of it beside the source; when the store
       // sits on another filesystem than the platform, the unshare that moves
       // the unpacked files into the store is a copy there as well.
@@ -8315,10 +8790,11 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
       $needs[] = array($source_root, $db_bytes, 0);
       $unpack_bytes = $full_bytes + $db_bytes;
       $unpack_inodes = $copy_inodes;
-      $detail[] = dt('a self-contained safety copy (@gb GB) and the unpacked clone (@gb GB)', array('@gb' => round(($full_bytes + $db_bytes) / $gb, 1)));
+      $copy = ($task == 'clone') ? 'clone' : 'upgraded copy';
+      $detail[] = dt('a self-contained safety copy (@gb GB) and the unpacked @copy (@gb GB)', array('@gb' => round(($full_bytes + $db_bytes) / $gb, 1), '@copy' => $copy));
       if (provision_path_device($store_root) !== provision_path_device($target_root)) {
         $needs[] = array($store_root, $full_bytes, $copy_inodes);
-        $detail[] = dt('the clone\'s own store on its separate filesystem (@gb GB)', array('@gb' => round($full_bytes / $gb, 1)));
+        $detail[] = dt('the @copy\'s own store on its separate filesystem (@gb GB)', array('@gb' => round($full_bytes / $gb, 1), '@copy' => $copy));
       }
       break;
 
@@ -8340,8 +8816,8 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
     case 'inplace-upgrade':
       // Only the safety copy is new: the site's own files stay where they
       // are. The archive carries what the backup mode asks for: the dump
-      // alone, the files without it, or the files with it, links followed
-      // when the mode or the box-wide dereference setting says so. A Backup
+      // alone, the files without it, or the files with it, its own stores
+      // packed when provision_backup_packs_stores() says so. A Backup
       // task's mode is the one its validate hook latched.
       if ($task == 'backup' && function_exists('provision_backup_mode_resolve')) {
         $mode = provision_backup_mode_resolve();
@@ -8356,8 +8832,7 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
       }
       $archive_bytes = 0;
       if ($mode != 'backup_mysqldump_only') {
-        $dereference = ($mode == 'site_files_with_mysqldump' || $mode == 'site_files_without_db_backup')
-          || (is_file('/data/conf/dereference_backups.conf') && !is_file('/data/conf/force_symlinks.conf'));
+        $dereference = provision_backup_packs_stores($mode);
         // A TXP archive never follows links, in any mode (txp/backup.provision.inc)
         if (function_exists('provision_platform_is_txp') && provision_platform_is_txp(d())) {
           $dereference = FALSE;
@@ -8379,10 +8854,9 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
         $needs[] = array($site_path, $dump_bytes, 0);
         $detail[] = dt('the database dump written into the site directory first (@dgb GB)', array('@dgb' => round($dump_bytes / $gb, 1)));
       }
-      $basis = dt('the safety copy is counted at what its backup mode packs: the database alone, or the site\'s files, following links only when the mode or /data/conf/dereference_backups.conf says so, and its database when the mode carries one');
+      $basis = dt('the safety copy is counted at what its backup mode packs: the database alone, or the site folder, its own files and private folders with it only when the mode or /data/conf/dereference_backups.conf says so, and its database when the mode carries one');
       break;
 
-    case 'upgrade':
     case 'migrate':
       // The safety copy keeps links unless a files-carrying mode was asked
       // for or the operator opted into dereferencing. With links kept, a
@@ -8396,8 +8870,7 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
         $local_bytes = $full_bytes;
       }
       $asked_mode = function_exists('provision_backup_mode_sanitize') ? provision_backup_mode_sanitize(drush_get_option('selected_backup_mode', FALSE)) : FALSE;
-      $dereference = ($asked_mode == 'site_files_with_mysqldump' || $asked_mode == 'site_files_without_db_backup')
-        || (is_file('/data/conf/dereference_backups.conf') && !is_file('/data/conf/force_symlinks.conf'));
+      $dereference = provision_backup_packs_stores($asked_mode);
       $archive_bytes = $dereference ? $full_bytes : $local_bytes;
       $unpack_bytes = $archive_bytes;
       $renamed = !empty($new_name) && ltrim($new_name, '@') != ltrim(d()->name, '@');
@@ -8417,7 +8890,7 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
       $needs[] = array($backup_path, $archive_bytes + $db_bytes, 0);
       $needs[] = array($target_root, $archive_bytes, $unpack_inodes);
       $detail[] = dt('a safety copy (@gb GB, plus a @dgb GB database dump) and the unpacked site (@gb GB)', array('@gb' => round($archive_bytes / $gb, 1), '@dgb' => round($db_bytes / $gb, 1)));
-      $basis = dt('every copy is counted at the site\'s size, following links only where the safety copy carries the linked files');
+      $basis = dt('every copy is counted at the site\'s size, its own files and private folders only where the safety copy carries them');
       if ($store_copy) {
         if ($dereference) {
           // the unpacked directories, which the archive left the cache
@@ -8461,7 +8934,7 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
     $by_device[$device]['need'] += $bytes;
     $by_device[$device]['inodes'] += $inodes;
   }
-  drush_log(dt('SPACE/PREFLIGHT @what: the site measures @gb GB@files following links (cache directories left out); the task needs @detail', array(
+  drush_log(dt('SPACE/PREFLIGHT @what: the site measures @gb GB@files with its own files and private folders (cache directories left out); the task needs @detail', array(
     '@what' => $what,
     '@gb' => round($full_bytes / $gb, 1),
     '@files' => ($full_inodes === FALSE || $archive_only) ? '' : dt(' in @n files', array('@n' => number_format($full_inodes, 0, '.', ','))),
@@ -8493,7 +8966,7 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
     }
     $imargin = provision_inode_margin($in['total']);
     if ($in['free'] < $device['inodes'] + $imargin) {
-      drush_set_error('PROVISION_INSUFFICIENT_INODES', dt('@what needs about @need free inodes on the filesystem holding @path (@margin of them headroom) but only @free are free: every file takes an inode, so a filesystem runs out of them while df -h still shows free space (df -i shows them); free inodes first, nothing was written (the copy is counted at the site\'s files following links; /data/conf/disable_space_preflight.cnf turns this check off)', array(
+      drush_set_error('PROVISION_INSUFFICIENT_INODES', dt('@what needs about @need free inodes on the filesystem holding @path (@margin of them headroom) but only @free are free: every file takes an inode, so a filesystem runs out of them while df -h still shows free space (df -i shows them); free inodes first, nothing was written (the copy is counted with the site\'s own files and private folders; /data/conf/disable_space_preflight.cnf turns this check off)', array(
         '@what' => $what,
         '@need' => number_format($device['inodes'] + $imargin, 0, '.', ','),
         '@margin' => number_format($imargin, 0, '.', ','),
@@ -8511,7 +8984,7 @@ function provision_copy_task_space_preflight($task, $platform = NULL, $new_name 
 }
 
 /**
- * The bytes of a site's tagged-out cache directories, following links.
+ * The bytes of a site's tagged-out cache directories, in its stores as well.
  *
  * PROVISION_BACKUP_EXCLUDED_DIRECTORIES (the Drupal/Backdrop set) is what the
  * archive's --exclude-tag skips; a lineage without the constant measures 0.
@@ -8525,17 +8998,11 @@ function provision_site_excluded_bytes($site_path) {
   if (!defined('PROVISION_BACKUP_EXCLUDED_DIRECTORIES') || empty($site_path)) {
     return 0;
   }
-  $dirs = array();
-  foreach (PROVISION_BACKUP_EXCLUDED_DIRECTORIES as $excluded) {
-    $dir = $site_path . '/' . ltrim($excluded, './');
-    if (is_dir($dir)) {
-      $dirs[] = drush_escapeshellarg($dir);
-    }
-  }
+  $dirs = provision_backup_walked_dirs($site_path, PROVISION_BACKUP_EXCLUDED_DIRECTORIES, provision_site_own_stores($site_path));
   if (empty($dirs)) {
     return 0;
   }
-  drush_shell_exec('timeout 300 du -s -L --block-size=1 -- ' . implode(' ', $dirs));
+  drush_shell_exec('timeout 300 du -s --block-size=1 -- ' . implode(' ', array_map('drush_escapeshellarg', $dirs)));
   $output = drush_shell_exec_output();
   $bytes = 0;
   if (is_array($output)) {
@@ -8549,8 +9016,8 @@ function provision_site_excluded_bytes($site_path) {
 }
 
 /**
- * The inodes of a site's tagged-out cache directories, following links: the
- * files of the same set provision_site_excluded_bytes() measures, which the
+ * The inodes of a site's tagged-out cache directories, in its stores as well:
+ * the files of the same set provision_site_excluded_bytes() measures, which the
  * archive skips and so no copy unpacks.
  */
 function provision_site_excluded_inodes($site_path) {
@@ -8562,17 +9029,11 @@ function provision_site_excluded_inodes($site_path) {
   if (!defined('PROVISION_BACKUP_EXCLUDED_DIRECTORIES') || empty($site_path)) {
     return 0;
   }
-  $dirs = array();
-  foreach (PROVISION_BACKUP_EXCLUDED_DIRECTORIES as $excluded) {
-    $dir = $site_path . '/' . ltrim($excluded, './');
-    if (is_dir($dir)) {
-      $dirs[] = drush_escapeshellarg($dir);
-    }
-  }
+  $dirs = provision_backup_walked_dirs($site_path, PROVISION_BACKUP_EXCLUDED_DIRECTORIES, provision_site_own_stores($site_path));
   if (empty($dirs)) {
     return 0;
   }
-  drush_shell_exec('timeout 300 du -s -L --inodes -- ' . implode(' ', $dirs));
+  drush_shell_exec('timeout 300 du -s --inodes -- ' . implode(' ', array_map('drush_escapeshellarg', $dirs)));
   $output = drush_shell_exec_output();
   $inodes = 0;
   if (is_array($output)) {

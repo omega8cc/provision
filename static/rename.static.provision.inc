@@ -12,9 +12,9 @@
  * replaces, read by the cutover into the copy's record: the aliases and the
  * redirection go into the new context, so the vhost the Verify renders
  * already answers at every one of them; the basic authentication is the
- * copy's since it was made. Encryption stays off here: certificates are
- * bound to names, and the panel's hook after this task writes the carried
- * encryption onto the node before the one Verify it queues.
+ * site's, or none when it had none. Encryption stays off here: certificates
+ * are bound to names, and the panel's hook after this task writes the
+ * carried encryption onto the node before the one Verify it queues.
  *
  * The copy's record says it is promoted before that Verify, so the vhost it
  * renders drops the temporary name's noindex and serves the site's own
@@ -106,9 +106,7 @@ function drush_provision_static_rename($new_name = NULL) {
   $aliases = implode(',', $carry['aliases']);
   $options['aliases'] = ($aliases === '') ? array() : $aliases;
   $options['redirection'] = ($carry['redirection'] !== '') ? $carry['redirection'] : 0;
-  foreach ($carry['auth'] as $key => $value) {
-    $options[$key] = $value;
-  }
+  $options = _provision_static_carry_auth($options, $carry);
   $options['drush_aliases'] = '';
   provision_probe_new_name('static_rename_target', $new_name, d()->platform->name);
   drush_invoke_process('@none', 'provision-save', array($new_name), $options);

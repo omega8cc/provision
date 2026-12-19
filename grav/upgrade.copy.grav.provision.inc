@@ -50,6 +50,11 @@ function drush_provision_grav_copy_upgrade_validate($new_name = NULL, $platform 
   if (!provision_refuse_stale_panel_record('upgrade')) {
     return FALSE;
   }
+  // A content folder that is a link to a place elsewhere would be shared by
+  // the two sites (provision_refuse_folder_elsewhere()).
+  if (!provision_refuse_folder_elsewhere('upgrade', _provision_grav_own_folders())) {
+    return FALSE;
+  }
   $refuse_server = d()->platform->web_server;
   if (!empty($platform) && is_object(d($platform)) && isset(d($platform)->web_server)) {
     $refuse_server = d($platform)->web_server;
@@ -146,7 +151,7 @@ function drush_provision_grav_copy_upgrade_validate($new_name = NULL, $platform 
   drush_set_option('grav_upgrade_artefact_version', $resolved['version']);
 
   // Refuse an upgrade that cannot fit before its safety copy starts: the copy and the site
-  // unpacked into the target platform, as for a migrate
+  // unpacked into the target platform, as for a clone
   // (provision_copy_task_space_preflight()).
   if (!provision_copy_task_space_preflight('upgrade', $platform, $new_name)) {
     return FALSE;

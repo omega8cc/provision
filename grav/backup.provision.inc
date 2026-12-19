@@ -4,13 +4,12 @@
  * Provision backup command (Grav layer).
  *
  * Fork of backdrop/backup.provision.inc for the capsule: the archive is the
- * whole capsule minus the volatile set; every files-carrying mode
- * dereferences for a self-contained archive (capsules carry no store
- * symlinks today, so this is future-proofing, not behaviour). A site with a
- * database gets its dump from the db layer's pre hook (database.sql at the
- * capsule root, inside the archive, removed by the db post hook) or, modeless
- * with MyQuick, in tmp_expim, rotated to a dated directory as the Textpattern
- * layer does. A site on the 'none' server has no dump at all.
+ * whole capsule minus the volatile set. A capsule holds its files itself, so
+ * the archive is self-contained with every link in it kept as a link. A site
+ * with a database gets its dump from the db layer's pre hook (database.sql at
+ * the capsule root, inside the archive, removed by the db post hook) or,
+ * modeless with MyQuick, in tmp_expim, rotated to a dated directory as the
+ * Textpattern layer does. A site on the 'none' server has no dump at all.
  * backup_mysqldump_only is REFUSED outright: the Drupal exclusion list it
  * would need tags ./vendor -- a leftover exclude.tag there would silently
  * strip the autoloader from every later archive.
@@ -179,12 +178,13 @@ function drush_provision_grav_provision_backup() {
   // Tag the excluded directories with exclude.tag markers for tar, per
   // existing directory only; stale tags are cleared first (a leftover tag
   // makes tar skip that directory in every future backup).
-  $exclusion_dirs = drush_provision_grav_provision_backup_get_exclusion_dirs();
+  // A capsule holds its files itself, so there is as a rule no store to pack.
+  $packs_stores = provision_backup_packs_stores($backup_mode);
+  $stores = $packs_stores ? provision_site_own_stores(d()->site_path) : array();
+  provision_backup_clear_left_tags(d()->site_path, $stores);
+  $exclusion_dirs = provision_backup_walked_dirs(d()->site_path, drush_provision_grav_provision_backup_get_exclusion_dirs(), $stores);
   $failed_tags = array();
   foreach ($exclusion_dirs as $exclusion_dir) {
-    if (!is_dir($exclusion_dir)) {
-      continue;
-    }
     $exclusion_tag = $exclusion_dir . '/exclude.tag';
     if (is_file($exclusion_tag)) {
       @unlink($exclusion_tag);
@@ -221,64 +221,12 @@ function drush_provision_grav_provision_backup() {
     }
   }
 
-  $force_symlinks = "/data/conf/force_symlinks.conf";
-  $deref_backups = "/data/conf/dereference_backups.conf";
-
-  if (!empty($backup_mode) && ($backup_mode == 'site_files_with_mysqldump' ||
-    $backup_mode == 'site_files_without_db_backup')) {
-    // Files-carrying mode: self-contained archive.
-    $command_base = "tar cphf";
+  // Every link in the capsule stays a link; one that leads out of it is named
+  // in the log.
+  $command = provision_backup_tar_command($backup_file, $stores);
+  if ($packs_stores) {
+    provision_backup_log_kept_links(d()->site_path, $stores, $exclusion_dirs, _provision_grav_content_folders());
   }
-  elseif (is_file($deref_backups) && !is_file($force_symlinks)) {
-    $command_base = "tar cphf";
-  }
-  else {
-    // Default: do not follow symlinks (capsules ship none today; parity with
-    // the fleet ladder).
-    $command_base = "tar cpf";
-  }
-
-  $command_arguments = " %s --exclude-tag=exclude.tag";
-
-  if (substr($backup_file, -2) == 'gz') {
-    $command = $command_base . 'z' . $command_arguments;
-  }
-  elseif (substr($backup_file, -3) == 'bz2') {
-    $command = $command_base . 'j' . $command_arguments;
-  }
-  elseif (substr($backup_file, -2) == 'xz') {
-    $command = $command_base . 'J' . $command_arguments;
-  }
-  elseif (substr($backup_file, -3) == 'lz4') {
-    if (!empty($backup_mode) && ($backup_mode == 'site_files_with_mysqldump' ||
-      $backup_mode == 'site_files_without_db_backup')) {
-      $command_base = "tar -c -p -h -I lz4 -f";
-    }
-    elseif (is_file($deref_backups) && !is_file($force_symlinks)) {
-      $command_base = "tar -c -p -h -I lz4 -f";
-    }
-    else {
-      $command_base = "tar -c -p -I lz4 -f";
-    }
-    $command = $command_base . $command_arguments;
-  }
-  elseif (substr($backup_file, -3) == 'zst') {
-    if (!empty($backup_mode) && ($backup_mode == 'site_files_with_mysqldump' ||
-      $backup_mode == 'site_files_without_db_backup')) {
-      $command_base = "tar -c -p -h -I zstd -f";
-    }
-    elseif (is_file($deref_backups) && !is_file($force_symlinks)) {
-      $command_base = "tar -c -p -h -I zstd -f";
-    }
-    else {
-      $command_base = "tar -c -p -I zstd -f";
-    }
-    $command = $command_base . $command_arguments;
-  }
-  else {
-    $command = $command_base . $command_arguments;
-  }
-  $command .= ' .';
   $result = drush_shell_exec($command,  $backup_file);
   // Captured now: the readability probe below overwrites Drush's last-output
   // buffer, and a failed retry replaces it with its own words.

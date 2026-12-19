@@ -65,6 +65,11 @@ function drush_provision_txp_upgrade_validate($new_name = NULL, $platform = NULL
   if (!provision_refuse_stale_panel_record('upgrade')) {
     return FALSE;
   }
+  // A content folder that is a link to a place elsewhere would be shared by
+  // the two sites (provision_refuse_folder_elsewhere()).
+  if (!provision_refuse_folder_elsewhere('upgrade', _provision_txp_own_folders())) {
+    return FALSE;
+  }
 
   // The enforced floor, and the one extension the chain asserts for itself:
   // assert_system_requirements() (called from _update.php) txp_die()s without
@@ -249,7 +254,7 @@ function drush_provision_txp_upgrade_validate($new_name = NULL, $platform = NULL
   drush_set_option('txp_upgrade_target_version', $target_version);
 
   // Refuse an upgrade that cannot fit before its safety copy starts: the copy and the site
-  // unpacked into the target platform, as for a migrate
+  // unpacked into the target platform, as for a clone
   // (provision_copy_task_space_preflight()).
   if (!provision_copy_task_space_preflight('upgrade', $platform, $new_name)) {
     return FALSE;

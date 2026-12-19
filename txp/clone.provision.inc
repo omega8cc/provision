@@ -48,6 +48,11 @@ function drush_provision_txp_provision_clone_validate($new_name = NULL, $platfor
   if (d()->type !== 'site') {
     return drush_set_error('PROVISION_CLONE_CONTEXT', dt('provision-clone must run on a site context.'));
   }
+  // A content folder that is a link to a place elsewhere would be shared by
+  // the two sites (provision_refuse_folder_elsewhere()).
+  if (!provision_refuse_folder_elsewhere('clone', _provision_txp_own_folders())) {
+    return FALSE;
+  }
 
   // Clone copies a database onto a codebase; the two must agree about which
   // release they are. A copy whose recorded version is BELOW the target core
