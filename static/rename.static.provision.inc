@@ -12,9 +12,9 @@
  * replaces, read by the cutover into the copy's record: the aliases and the
  * redirection go into the new context, so the vhost the Verify renders
  * already answers at every one of them; the basic authentication is the
- * copy's since it was made. Encryption stays off here: certificates are
- * bound to names, and the panel's hook after this task writes the carried
- * encryption onto the node before the one Verify it queues.
+ * site's, or none when it had none. Encryption stays off here: certificates
+ * are bound to names, and the panel's hook after this task writes the
+ * carried encryption onto the node before the one Verify it queues.
  *
  * The copy's record says it is promoted before that Verify, so the vhost it
  * renders drops the temporary name's noindex and serves the site's own

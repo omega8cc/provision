@@ -538,6 +538,19 @@ function _provision_static_host_name($name) {
 }
 
 /**
+ * Write record/carry.json again when a replacement that stopped left one.
+ *
+ * The rename reads it once the site is gone, so after each run of the copy it
+ * says what the site has now, not what it had when the replacement stopped.
+ */
+function _provision_static_carry_refresh($site_path, $record) {
+  if (!is_file(_provision_static_record($site_path) . '/carry.json')) {
+    return TRUE;
+  }
+  return !empty($record) && _provision_static_carry_write($site_path, $record) !== FALSE;
+}
+
+/**
  * Read record/carry.json; the empty carry when there is none, with 'known'
  * telling one from a site that had nothing to carry.
  */
