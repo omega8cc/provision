@@ -132,6 +132,9 @@ function http_provision_names_free($names, $task) {
     call_user_func_array('drush_shell_exec', $args);
     $said = drush_shell_exec_output();
     $said = is_array($said) ? array_values($said) : array();
+    // Drush runs it with its errors in the same output: only the answers count
+    // (a line of sudo's own about the host name is no answer).
+    $said = array_values(preg_grep('/^(FREE|HELD|UNREAD)$/', $said));
     $ok = (count($said) === count($chunk));
     foreach ($said as $answer) {
       if ($answer !== 'FREE' && $answer !== 'HELD' && $answer !== 'UNREAD') {
@@ -169,6 +172,18 @@ function http_provision_site_names($site, $uri = NULL) {
   $names = array(is_null($uri) ? (string) $site->uri : $uri);
   if (isset($site->aliases) && is_array($site->aliases)) {
     $names = array_merge($names, $site->aliases);
+    // A rename moves the alias that is the old name's www. counterpart (or the
+    // bare one, for a www. name) to the new name's (the migrate's deploy):
+    // the vhost serves that name too.
+    if (!is_null($uri)) {
+      $old = ltrim((string) $site->uri, '@');
+      $new = ltrim((string) $uri, '@');
+      $old_pair = preg_match('/^www\./', $old) ? preg_replace('/^www\./', '', $old) : 'www.' . $old;
+      $new_pair = preg_match('/^www\./', $new) ? preg_replace('/^www\./', '', $new) : 'www.' . $new;
+      if (in_array($old_pair, $site->aliases, TRUE)) {
+        $names[] = $new_pair;
+      }
+    }
   }
   if (isset($site->redirection) && is_string($site->redirection) && $site->redirection !== '') {
     $names[] = $site->redirection;
