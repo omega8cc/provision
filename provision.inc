@@ -5886,7 +5886,8 @@ function _provision_site_recorded_creds($drushrc) {
  * recorded and decoded. A login locked during a load, a server that does not
  * answer, an authentication method this PHP lacks and a site that records no
  * password are no refusal, nor is a database that is gone. A copy whose login
- * does open another site's database is not told apart.
+ * does open another site's database is told apart only by the nightly's list
+ * (provision_db_shared_listed()).
  *
  * Asked at a task's start, while the site's files are there. The first answer
  * is the process's: the files it was read from are gone when the task drops
@@ -5927,8 +5928,63 @@ function provision_db_login_refused($db_name = '') {
 }
 
 /**
- * Stops a task that needs a dump of a database its site's login cannot open.
+ * Whether another account of this server names the database too.
  *
+ * An account copied or moved back to a server can name the database of
+ * another account there, with the original's login, which opens it for both.
+ * A task reads its own account only, so a Delete or a Migrate of either site
+ * dropped the other's live data. BOA's nightly finds such databases and
+ * leaves each account the list of its own that another account names,
+ * /data/conf/<account>_shared_dbs.txt, one name a line, root's and writable
+ * by nobody else, and it names no other account. The account is the user this
+ * process runs as.
+ *
+ * A list that is missing or cannot be read, a link or anything but a file,
+ * one root does not own or one others can write names nothing: as before.
+ * Read once a process.
+ *
+ * @param string $db_name
+ *   The database, or '' for the one the site's drushrc.php records now.
+ *
+ * @return bool
+ *   TRUE when the list names it.
+ */
+function provision_db_shared_listed($db_name = '') {
+  static $names = NULL;
+  $db_name = (string) $db_name;
+  if ($db_name === '' && d()->type === 'site') {
+    $creds = _provision_site_recorded_creds(d()->site_path . '/drushrc.php');
+    $db_name = isset($creds['db_name']) ? (string) $creds['db_name'] : '';
+  }
+  if ($db_name === '') {
+    return FALSE;
+  }
+  if ($names === NULL) {
+    $names = array();
+    $user = '';
+    if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
+      $pw = posix_getpwuid(posix_geteuid());
+      if (is_array($pw) && isset($pw['name'])) {
+        $user = (string) $pw['name'];
+      }
+    }
+    $file = '/data/conf/' . $user . '_shared_dbs.txt';
+    $st = preg_match('/^[a-z][a-z0-9_]*$/', $user) ? @lstat($file) : FALSE;
+    if (is_array($st) && ($st['mode'] & 0170000) === 0100000 && $st['uid'] === 0 && ($st['mode'] & 022) === 0) {
+      $text = @file_get_contents($file, FALSE, NULL, 0, 65536);
+      foreach (is_string($text) ? explode("\n", $text) : array() as $line) {
+        $names[trim($line)] = TRUE;
+      }
+    }
+  }
+  return isset($names[$db_name]);
+}
+
+/**
+ * Stops a task that needs a dump of a database that may be another site's.
+ *
+ * Another account of this server names it too (provision_db_shared_listed()),
+ * or this site's own login does not open it (provision_db_login_refused()).
  * Called in the task's validate phase, before anything is changed.
  *
  * @param string $task
@@ -5938,6 +5994,13 @@ function provision_db_login_refused($db_name = '') {
  *   TRUE to go on, FALSE with the error set.
  */
 function provision_db_dump_allowed($task) {
+  if (provision_db_shared_listed()) {
+    $creds = _provision_site_recorded_creds(d()->site_path . '/drushrc.php');
+    return drush_set_error('PROVISION_DB_SHARED', dt("@task/DATABASE @db is not copied: another account of this server names it too, so it may belong to another site. Nothing was changed. The server's operator is told which account that is.", array(
+      '@task' => $task,
+      '@db' => $creds['db_name'],
+    )));
+  }
   if (!provision_db_login_refused()) {
     return TRUE;
   }
@@ -5951,8 +6014,10 @@ function provision_db_dump_allowed($task) {
 /**
  * Whether the database a task is about to drop stays, as another site uses it.
  *
- * Another site of this account that names it keeps it, and so does a server
- * that refuses this site's own login to it (provision_db_login_refused()).
+ * Another site of this account that names it keeps it, and so do another
+ * account of this server that names it (provision_db_shared_listed()) and a
+ * server that refuses this site's own login to it
+ * (provision_db_login_refused()).
  *
  * @param string $db_name
  *   The database.
@@ -5967,6 +6032,13 @@ function provision_db_dump_allowed($task) {
 function provision_db_stays($db_name, $task, $target = '') {
   $other = _provision_db_other_site($db_name, $target);
   if ($other === '') {
+    if (provision_db_shared_listed($db_name)) {
+      drush_log(dt("@task/DATABASE @db is kept, with its login: another account of this server names it too, so it may belong to another site.", array(
+        '@task' => $task,
+        '@db' => $db_name,
+      )), 'warning');
+      return TRUE;
+    }
     if (!provision_db_login_refused($db_name)) {
       return FALSE;
     }

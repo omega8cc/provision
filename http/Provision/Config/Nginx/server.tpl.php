@@ -952,8 +952,8 @@ map $http_user_agent $is_bot {
 ### Chrome auto-updates aggressively on all platforms, so a genuine consumer
 ### installation more than 12 months behind is extremely rare.  Bots that fake
 ### a "moderately outdated but not obviously fake" Chrome UA rely on this blind
-### spot — they avoid the obviously-bogus Opera/8 or MSIE/6 that trigger
-### $is_bot, but their UA is still detectably stale.
+### spot, but their UA is still detectably stale ($is_bot matches crawler words
+### only; BOA's nginx_fleet.sh refuses an Internet Explorer or Windows XP fleet).
 ###
 ### The stale majors are worked out when this file is rendered: every major
 ### from 100 on whose stable release in the table below is more than 365 days
