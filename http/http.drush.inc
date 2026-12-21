@@ -132,6 +132,9 @@ function http_provision_names_free($names, $task) {
     call_user_func_array('drush_shell_exec', $args);
     $said = drush_shell_exec_output();
     $said = is_array($said) ? array_values($said) : array();
+    // Drush runs it with its errors in the same output: only the answers count
+    // (a line of sudo's own about the host name is no answer).
+    $said = array_values(preg_grep('/^(FREE|HELD|UNREAD)$/', $said));
     $ok = (count($said) === count($chunk));
     foreach ($said as $answer) {
       if ($answer !== 'FREE' && $answer !== 'HELD' && $answer !== 'UNREAD') {
