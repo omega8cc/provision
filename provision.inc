@@ -329,6 +329,57 @@ function provision_platform_is_foreign_cms($context = NULL) {
 }
 
 /**
+ * Waits while BOA's scheduled cron of this site may still be running.
+ *
+ * The scheduled cron of a Drupal 9.5+ site may run 540 s in its account's
+ * cron-only pool, and the panel's cron queue marks such a call with a file
+ * in the account's .tmp while it is open (hosting_cron_queue()). A Migrate,
+ * Clone, Restore or Delete begun meanwhile would back up, move or drop the
+ * site under a cron still writing to it, so it waits for the mark to go, at
+ * most 600 s, the call's own limit. A mark older than that was left by a
+ * queue run that ended without removing it and is not waited for. Waiting is
+ * all a task can do: the pool's workers run as the web user, which the
+ * account's own user can neither see nor end.
+ *
+ * @param string $task
+ *   The task's name, for the log.
+ */
+function provision_cron_long_wait($task) {
+  if (d()->type !== 'site' || empty(d()->uri)) {
+    return;
+  }
+  $home = isset($_SERVER['HOME']) ? $_SERVER['HOME'] : getenv('HOME');
+  if (!is_string($home) || $home === '') {
+    return;
+  }
+  // The queue's own choice of folder (hosting_cron_queue()).
+  $dir = rtrim($home, '/') . '/.tmp/';
+  if (!is_readable($dir)) {
+    $dir = '/tmp/';
+  }
+  $mark = $dir . '.cron-long.' . d()->uri . '.run';
+  $limit = 600;
+  $start = time();
+  $said = FALSE;
+  while (TRUE) {
+    clearstatcache();
+    $mtime = @filemtime($mark);
+    if ($mtime === FALSE || time() - $mtime >= $limit) {
+      break;
+    }
+    if (time() - $start >= $limit) {
+      drush_log(dt('CRON/LONG @task of @uri goes on after @sec s: the scheduled cron call is still marked open', array('@task' => $task, '@uri' => d()->uri, '@sec' => $limit)), 'warning');
+      break;
+    }
+    if (!$said) {
+      drush_log(dt('CRON/LONG @task of @uri waits for its scheduled cron, which may run up to 540 s in the cron-only pool', array('@task' => $task, '@uri' => d()->uri)), 'ok');
+      $said = TRUE;
+    }
+    sleep(5);
+  }
+}
+
+/**
  * @defgroup sitedata Site data management utility functions.
  * @{
  * The provision framework maintains a site.php file in the sites directory, to maintain additional

@@ -193,6 +193,12 @@ $boa_zones_body = @is_file($boa_zones_file)
   ? (string) @file_get_contents($boa_zones_file)
   : '';
 $boa_amp_chain = (strpos($boa_zones_body, 'map $args $is_amp_chain') !== FALSE);
+// BOA's own scheduled cron call to a Drupal 9.5+ site may run in the account's
+// cron-only pool (two workers, 540 s): the Drupal 8+ cron location below then
+// passes to $boa_cron_socket, a map of the same file that names the request's
+// own pool unless root's fragment for the account sends that call to the cron
+// pool. Without the map it passes to the request's own pool, as before.
+$boa_cron_pool_map = (strpos($boa_zones_body, 'map "$http_x_boa_cron_long|$boa_cron_route|$boa_cron_pool" $boa_cron_socket {') !== FALSE);
 // The country part of the Speed Booster cache key.  Its map is declared in
 // the same file and gives an empty value for every vhost the operator has
 // not opted in, so the keys below name it only when that file declares it
@@ -721,7 +727,17 @@ location @modern_cron {
   fastcgi_param DOCUMENT_URI /index.php;
   fastcgi_param QUERY_STRING $args;
   limit_conn limreq 8;
-<?php if ($satellite_mode == 'boa'): ?>
+<?php if ($satellite_mode == 'boa' && !empty($boa_cron_pool_map)): ?>
+  ###
+  ### BOA's own cron call to a Drupal 9.5+ site goes to the account's
+  ### cron-only pool (two workers, 540 s) where root's map names it; every
+  ### other call goes to the request's own pool, whose limit still ends it.
+  ###
+  set $boa_cron_pool $user_socket;
+  fastcgi_read_timeout 550s;
+  fastcgi_send_timeout 550s;
+  fastcgi_pass unix:/run/$boa_cron_socket.fpm.socket;
+<?php elseif ($satellite_mode == 'boa'): ?>
   fastcgi_pass unix:/run/$user_socket.fpm.socket;
 <?php elseif ($phpfpm_mode == 'port'): ?>
   fastcgi_pass 127.0.0.1:9000;
@@ -1882,7 +1898,7 @@ location / {
   ### many IPs, so only a shared per-vendor key caps the aggregate.  Training
   ### and forged AI are already 444'd above.
   ###
-  limit_req zone=ai_search  burst=20 nodelay;
+  limit_req zone=ai_search  burst=5 nodelay;
   limit_req zone=ai_user    burst=20 nodelay;
   limit_req zone=ai_utility burst=10 nodelay;
   limit_req_status 444;

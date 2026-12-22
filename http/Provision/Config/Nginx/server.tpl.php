@@ -117,7 +117,12 @@ if ($nginx_is_modern) {
   # AI bot soft limits — allow but throttle these classes; tune after reviewing
   # logs.  The empty-key maps ($ai_*_limit_key) count only the matching AI
   # class, so no other traffic is ever rate-limited by these zones.
-  print "  limit_req_zone  \$ai_search_limit_key  zone=ai_search:10m  rate=1r/s;\n";
+  # The search class gets one request per six seconds per vendor, box-wide, with
+  # a burst of 5 in the templates: a vendor's crawl must not cost more than a
+  # major search engine's crawl of the same site.  At 1r/s with a burst of 20,
+  # one observed search crawler held a whole PHP worker on a site with costly
+  # uncached pages, three times that site's Googlebot cost.
+  print "  limit_req_zone  \$ai_search_limit_key  zone=ai_search:10m  rate=10r/m;\n";
   print "  limit_req_zone  \$ai_user_limit_key    zone=ai_user:10m    rate=2r/s;\n";
   print "  limit_req_zone  \$ai_utility_limit_key zone=ai_utility:5m  rate=1r/s;\n";
   # Tier-A distributed-i18n-flood guardrail.  Bounds the IN-FLIGHT count of

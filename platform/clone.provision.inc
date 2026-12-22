@@ -80,6 +80,7 @@ function drush_provision_drupal_pre_provision_clone($new_name, $platform = null)
   if (provision_platform_is_foreign_cms(d())) {
     return;
   }
+  provision_cron_long_wait('Clone');
   // Make the pre-clone safety copy a self-contained restorable backup, the
   // same contract commit 7913dedb established for the pre-restore copy. Left
   // modeless it runs the MyQuick path: the dump goes only to the transient

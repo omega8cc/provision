@@ -203,6 +203,10 @@ $boa_zones_body = @is_file($boa_zones_file)
 $boa_geo_key_part = (strpos($boa_zones_body, 'map $boa_geo_vary $boa_geo_key {') !== FALSE)
   ? '$boa_geo_key'
   : '';
+// The cron-only pool of BOA's own scheduled cron call to a Drupal 9.5+ site,
+// as in the full-domain vhost include: the subdirectory's Drupal 8+ cron
+// location passes to $boa_cron_socket only when the same file declares it.
+$boa_cron_pool_map = (strpos($boa_zones_body, 'map "$http_x_boa_cron_long|$boa_cron_route|$boa_cron_pool" $boa_cron_socket {') !== FALSE);
 if (strpos($boa_zones_body, 'map $args $is_amp_chain') !== FALSE):
 ?>
 ###
@@ -1529,7 +1533,7 @@ if (strpos($boa_zones_body, 'zone=bgp_flood') !== FALSE):
     ### as the shared include does on the main content surface: keyed per
     ### vendor, so only those AI classes are counted.
     ###
-    limit_req zone=ai_search  burst=20 nodelay;
+    limit_req zone=ai_search  burst=5 nodelay;
     limit_req zone=ai_user    burst=20 nodelay;
     limit_req zone=ai_utility burst=10 nodelay;
     limit_req_status 444;
@@ -2091,7 +2095,15 @@ location @cron_modern_<?php print $subdir_loc; ?> {
   fastcgi_param  PHP_SELF            /<?php print $subdir; ?>/index.php;
   fastcgi_param  QUERY_STRING        $args;
 
-<?php if ($satellite_mode == 'boa'): ?>
+<?php if ($satellite_mode == 'boa' && !empty($boa_cron_pool_map)): ?>
+  # BOA's own cron call to a Drupal 9.5+ site goes to the account's
+  # cron-only pool (two workers, 540 s) where root's map names it; every
+  # other call goes to the request's own pool, whose limit still ends it.
+  set $boa_cron_pool $user_socket;
+  fastcgi_read_timeout 550s;
+  fastcgi_send_timeout 550s;
+  fastcgi_pass unix:/run/$boa_cron_socket.fpm.socket;
+<?php elseif ($satellite_mode == 'boa'): ?>
   fastcgi_pass unix:/run/$user_socket.fpm.socket;
 <?php elseif ($phpfpm_mode == 'port'): ?>
   fastcgi_pass 127.0.0.1:9000;
