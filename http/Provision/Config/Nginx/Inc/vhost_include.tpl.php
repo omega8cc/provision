@@ -1882,7 +1882,7 @@ location / {
   ### many IPs, so only a shared per-vendor key caps the aggregate.  Training
   ### and forged AI are already 444'd above.
   ###
-  limit_req zone=ai_search  burst=20 nodelay;
+  limit_req zone=ai_search  burst=5 nodelay;
   limit_req zone=ai_user    burst=20 nodelay;
   limit_req zone=ai_utility burst=10 nodelay;
   limit_req_status 444;

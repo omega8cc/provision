@@ -1529,7 +1529,7 @@ if (strpos($boa_zones_body, 'zone=bgp_flood') !== FALSE):
     ### as the shared include does on the main content surface: keyed per
     ### vendor, so only those AI classes are counted.
     ###
-    limit_req zone=ai_search  burst=20 nodelay;
+    limit_req zone=ai_search  burst=5 nodelay;
     limit_req zone=ai_user    burst=20 nodelay;
     limit_req zone=ai_utility burst=10 nodelay;
     limit_req_status 444;
