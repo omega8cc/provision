@@ -10,6 +10,9 @@ function drush_provision_drupal_provision_restore_validate($restore_file = null)
   if (provision_platform_is_foreign_cms(d())) {
     return;
   }
+  // Here, not in the pre hook: the http pre hook takes the vhost down, and
+  // every validate hook runs before any pre hook.
+  provision_cron_long_wait('Restore');
   if (drush_drupal_major_version() >= 8) {
     // Lock Site-Local Drush if Unlocked
     provision_check_codebase_status();
@@ -45,7 +48,6 @@ function drush_provision_drupal_pre_provision_restore($restore_file) {
   if (provision_platform_is_foreign_cms(d())) {
     return;
   }
-  provision_cron_long_wait('Restore');
   // One flow at a time owns the account's dump store and its flag: a
   // second waits here for the first to end (provision_internal_flag_set()).
   if (!provision_internal_flag_set('Adding Internal-DB-Backup Flag-File drush_provision_drupal_pre_provision_restore')) {

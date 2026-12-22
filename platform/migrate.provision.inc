@@ -19,6 +19,9 @@ function drush_provision_drupal_provision_migrate_validate($platform = NULL, $ne
   if (provision_platform_is_foreign_cms(d())) {
     return;
   }
+  // Here, not in the pre hook: the http pre hook takes the vhost down, and
+  // every validate hook runs before any pre hook.
+  provision_cron_long_wait('Migrate');
   // A Migrate that keeps the site's name verifies it through the panel
   // before its deploy, on the panel's record of the site; refused while that
   // record names another platform than the site is on, before this validate
@@ -101,7 +104,6 @@ function drush_provision_drupal_pre_provision_migrate($platform, $new_name = NUL
   if (provision_platform_is_foreign_cms(d())) {
     return;
   }
-  provision_cron_long_wait('Migrate');
   // One flow at a time owns the account's dump store and its flag: a
   // second waits here for the first to end (provision_internal_flag_set()).
   if (!provision_internal_flag_set('Adding Internal-DB-Backup Flag-File drush_provision_drupal_pre_provision_migrate')) {
