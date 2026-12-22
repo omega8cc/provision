@@ -45,6 +45,7 @@ function drush_provision_drupal_pre_provision_restore($restore_file) {
   if (provision_platform_is_foreign_cms(d())) {
     return;
   }
+  provision_cron_long_wait('Restore');
   // One flow at a time owns the account's dump store and its flag: a
   // second waits here for the first to end (provision_internal_flag_set()).
   if (!provision_internal_flag_set('Adding Internal-DB-Backup Flag-File drush_provision_drupal_pre_provision_restore')) {

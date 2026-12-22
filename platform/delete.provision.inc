@@ -21,6 +21,7 @@ function drush_provision_drupal_pre_provision_delete($backup_file = NULL) {
       drush_log(dt('DELETE/NEVER-INSTALLED @url: no settings.php and no database recorded, so no safety copy is taken and no store or database step runs; the site record goes', array('@url' => d()->uri)), 'info');
       return;
     }
+    provision_cron_long_wait('Delete');
     drush_set_option('force', true, 'process');
     if (!empty($backup_file) && substr($backup_file, 0, 1) !== '/') {
       drush_set_error('PROVISION_DELETE_BACKUP_NAME_RELATIVE', dt('The passed backup name is a relative path, storing that in the site directory which is going to be deleted is probably not intended. Try an absolute name, or no name to let one be generated.'));
