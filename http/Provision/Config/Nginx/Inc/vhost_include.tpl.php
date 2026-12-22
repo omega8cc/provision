@@ -765,6 +765,13 @@ location = /core/cron.php {
 ### Tiers 1 and 2, the stale Chrome checks and $is_bot share one if, as the
 ### server level guards do; any of them refuses with 444 before the limits.
 ###
+### BOA's zones file also caps the anonymous searches in flight per site, at
+### the http level (zone boa_search_anon), for a crawl that sends each request
+### from a new address under a new agent and so stays under every rate.  These
+### locations only set that cap's answer: 429, not the 503 default, and not 444,
+### which reaches a visitor behind Cloudflare as a 520.  Where the box sets no
+### such cap the line does nothing.
+###
 location ^~ /search {
   set $boa_fold "$block_search_no_referrer:$block_search_root_referer:$has_excessive_facets:$block_stale_chrome_search:$is_catalina_stale_chrome:$is_bot";
   if ( $boa_fold ~ "(?:^|:)(?:[^0:]|0[^:])" ) {
@@ -773,13 +780,16 @@ location ^~ /search {
   limit_req zone=search_limit burst=5  nodelay;
   limit_req zone=search_flood burst=40 nodelay;
   limit_req_status 444;
+  limit_conn_status 429;
   try_files $uri @drupal;
 }
 
 ###
-### Same three-tier search protection for language-prefixed paths (/xx/search).
+### Same three-tier search protection for language-prefixed paths, the same
+### prefix the $boa_i18n_path map treats as localized: two letters, with an
+### optional script or region suffix (/de/search, /zh-hans/search).
 ###
-location ~* ^/[a-z][a-z]/search {
+location ~* ^/[a-z][a-z](?:-[a-z]+)?/search {
   set $boa_fold "$block_search_no_referrer:$block_search_root_referer:$has_excessive_facets:$block_stale_chrome_search:$is_catalina_stale_chrome:$is_bot";
   if ( $boa_fold ~ "(?:^|:)(?:[^0:]|0[^:])" ) {
     return 444;
@@ -787,6 +797,7 @@ location ~* ^/[a-z][a-z]/search {
   limit_req zone=search_limit burst=5  nodelay;
   limit_req zone=search_flood burst=40 nodelay;
   limit_req_status 444;
+  limit_conn_status 429;
   try_files $uri @drupal;
 }
 

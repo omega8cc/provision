@@ -611,7 +611,9 @@ if (strpos($boa_zones_body, 'zone=bgp_flood') !== FALSE):
   ### referrer, then the per-IP (search_limit) and per-vhost (search_flood)
   ### rate caps. The first two, the stale Chrome checks and $is_bot share
   ### one if, as in the shared include, and the prefix carries the
-  ### directives itself.
+  ### directives itself. The anonymous search cap of BOA's zones file is
+  ### keyed on the host, so this site shares its parent's slots; these
+  ### locations set its answer, 429, as the shared include does.
   ###
   location ^~ /<?php print $subdir; ?>/search {
     set $boa_fold "$block_search_no_referrer:$block_search_root_referer:$has_excessive_facets:$block_stale_chrome_search:$is_catalina_stale_chrome:$is_bot";
@@ -621,13 +623,15 @@ if (strpos($boa_zones_body, 'zone=bgp_flood') !== FALSE):
     limit_req zone=search_limit burst=5  nodelay;
     limit_req zone=search_flood burst=40 nodelay;
     limit_req_status 444;
+    limit_conn_status 429;
     try_files $uri @drupal_<?php print $subdir_loc; ?>;
   }
 
   ###
-  ### Same three-tier search protection for language-prefixed paths (/xx/search).
+  ### Same three-tier search protection for language-prefixed paths: two
+  ### letters with an optional script or region suffix, as the shared include.
   ###
-  location ~* ^/<?php print $subdir; ?>/[a-z][a-z]/search {
+  location ~* ^/<?php print $subdir; ?>/[a-z][a-z](?:-[a-z]+)?/search {
     set $boa_fold "$block_search_no_referrer:$block_search_root_referer:$has_excessive_facets:$block_stale_chrome_search:$is_catalina_stale_chrome:$is_bot";
     if ( $boa_fold ~ "(?:^|:)(?:[^0:]|0[^:])" ) {
       return 444;
@@ -635,6 +639,7 @@ if (strpos($boa_zones_body, 'zone=bgp_flood') !== FALSE):
     limit_req zone=search_limit burst=5  nodelay;
     limit_req zone=search_flood burst=40 nodelay;
     limit_req_status 444;
+    limit_conn_status 429;
     try_files $uri @drupal_<?php print $subdir_loc; ?>;
   }
 
