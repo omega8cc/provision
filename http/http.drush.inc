@@ -81,8 +81,9 @@ function http_provision_own_vhost_names() {
  * else. A name HELD, by another account's site or by the server's own
  * config, fails the task here, before any vhost is written. A name the
  * broker could not judge (UNREAD), a broker that is missing, or one that
- * gives no answer, lets the task go on with a warning: the panel's form asked
- * first, and root's broker log keeps what was held or not read.
+ * gives no answer, lets the task go on with an advisory line, which leaves
+ * the task's status as it is: the panel's form asked first, and root's
+ * broker log keeps what was held or not read.
  *
  * @param array $names
  *   The site's names: its name, aliases (a subdir alias by its domain) and
@@ -121,7 +122,7 @@ function http_provision_names_free($names, $task) {
     return TRUE;
   }
   if (!file_exists(HTTP_PROVISION_NAMES_BROKER)) {
-    drush_log(dt('The @task did not ask whether its host names are free on this server: the names broker is missing.', array('@task' => $task)), 'warning');
+    drush_log(dt('The @task did not ask whether its host names are free on this server: the names broker is missing.', array('@task' => $task)), 'advisory');
     return TRUE;
   }
   foreach (array_chunk(array_keys($ask), 64) as $chunk) {
@@ -142,7 +143,7 @@ function http_provision_names_free($names, $task) {
       }
     }
     if (!$ok) {
-      drush_log(dt('The @task could not learn whether its host names are free on this server: the names broker gave no answer.', array('@task' => $task)), 'warning');
+      drush_log(dt('The @task could not learn whether its host names are free on this server: the names broker gave no answer.', array('@task' => $task)), 'advisory');
       continue;
     }
     foreach ($chunk as $i => $name) {
@@ -150,7 +151,7 @@ function http_provision_names_free($names, $task) {
         return drush_set_error('PROVISION_NAME_IN_USE', dt('The domain name @name is already in use on this server. Choose another name.', array('@name' => $name)));
       }
       if ($said[$i] === 'UNREAD') {
-        drush_log(dt('The @task could not check @name against every site on this server.', array('@task' => $task, '@name' => $name)), 'warning');
+        drush_log(dt('The @task could not check @name against every site on this server.', array('@task' => $task, '@name' => $name)), 'advisory');
       }
     }
   }
