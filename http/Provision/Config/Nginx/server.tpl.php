@@ -691,9 +691,12 @@ map $remote_addr $boa_per_ip_limit_key {
 ### for a third party's product, not for a site's visitors or for search, and
 ### each token matches only its vendor's own agents in the hosted logs.
 ###
+### DBot is matched as a whole word: without the \b on both sides it also
+### refused Discordbot (link previews), FeedBot and GravGuardBot.
+###
 map $http_user_agent $is_crawler {
   default  '';
-  ~*Ahrefs|Aspiegel|Automatic|Barkrowler|BrokenLinkCheck|BuzzTrack|DBot  is_crawler;
+  ~*Ahrefs|Aspiegel|Automatic|Barkrowler|BrokenLinkCheck|BuzzTrack|\bDBot\b  is_crawler;
   ~*GSLFbot|HiScan|HTMLParser|HTTrack|IbouBot|ImagesiftBot|Mireo|MJ12|Morfeus|Nutch|Offline|PChomebot|SWEB  is_crawler;
   ~*PECL|PetalBot|Riddler|Scrap|Semrush|SEOkicks|serpstatbot|Sistrix|SiteBot|SleepBot|Turnitin  is_crawler;
   ~*Awario|Qlyze|SentiBot|trendiction  is_crawler;
