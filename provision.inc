@@ -3851,14 +3851,9 @@ function _provision_platform_composer_parent($root) {
   if ($base === FALSE || $real === FALSE || strpos($real . '/', $base . '/') !== 0) {
     return FALSE;
   }
-  // clients/ holds the client logins' homes and aegir/ the account's own
-  // control panel: a recursive delete must never reach either, nor any other
-  // directory of the account's layout. A project root is only ever below them.
-  foreach (array('', '/static', '/distro', '/platforms', '/static/platforms', '/clients', '/aegir', '/tools', '/config', '/backups', '/.drush', '/.tmp') as $sub) {
-    if ($real === realpath($base . $sub)) {
-      drush_log(dt('DELETE/PARENT/KEPT @parent is a directory of the account itself: only the platform docroot is deleted', array('@parent' => $parent)), 'warning');
-      return FALSE;
-    }
+  if (_provision_path_is_account_dir($real)) {
+    drush_log(dt('DELETE/PARENT/KEPT @parent is a directory of the account itself: only the platform docroot is deleted', array('@parent' => $parent)), 'warning');
+    return FALSE;
   }
   // vendor-bin/ holds the project's own Composer tools (bamarni's plugin).
   if (_provision_dir_holds_codebase($real, array(basename($root), 'vendor', 'vendor-bin'), 3, realpath($root))) {
@@ -3867,11 +3862,42 @@ function _provision_platform_composer_parent($root) {
   }
   $other = _provision_platform_registered_in($real);
   if ($other !== FALSE) {
-    drush_log(dt('DELETE/PARENT/KEPT @parent also holds the root of @other: only the platform docroot is deleted', array('@parent' => $parent, '@other' => $other)), 'warning');
+    drush_log(dt('DELETE/PARENT/KEPT @parent also holds the root or the repository of @other: only the platform docroot is deleted', array('@parent' => $parent, '@other' => $other)), 'warning');
+    return FALSE;
+  }
+  $site = _provision_platform_foreign_site_in($real);
+  if ($site !== FALSE) {
+    drush_log(dt('DELETE/PARENT/KEPT @parent also holds the site @site, which is not on this platform: only the platform docroot is deleted', array('@parent' => $parent, '@site' => $site)), 'warning');
     return FALSE;
   }
   // The path every check above was made on: the later steps act on it.
   return $real;
+}
+
+/**
+ * Whether a real path is a directory of the account's own layout, or holds
+ * the account's home.
+ *
+ * clients/ holds the client logins' homes and aegir/ the account's own
+ * control panel: a recursive delete must never reach either, nor any other
+ * directory of the account's layout. A platform's folder is only ever below
+ * them.
+ */
+function _provision_path_is_account_dir($real) {
+  $aegir_root = d('@server_master')->aegir_root;
+  $base = empty($aegir_root) ? FALSE : realpath($aegir_root);
+  if ($base === FALSE) {
+    return FALSE;
+  }
+  if (strpos($base . '/', rtrim($real, '/') . '/') === 0) {
+    return TRUE;
+  }
+  foreach (array('/static', '/distro', '/platforms', '/static/platforms', '/clients', '/aegir', '/tools', '/config', '/backups', '/.drush', '/.tmp') as $sub) {
+    if ($real === realpath($base . $sub)) {
+      return TRUE;
+    }
+  }
+  return FALSE;
 }
 
 /**
@@ -3912,11 +3938,14 @@ function _provision_dir_holds_codebase($dir, $skip, $depth, $doc = FALSE) {
 }
 
 /**
- * The name of another platform alias whose root lies in $real, or FALSE.
+ * The name of another platform alias whose root, repository or project folder
+ * lies in $real, or FALSE.
  *
  * Hosting does not stop two platforms naming one path, so a project root can
- * carry a second registration. This platform's own alias is passed over by
- * name (provision-save has removed it already when the Delete asks).
+ * carry a second registration. One whose docroot is not on disk, because its
+ * build failed or its branch no longer has it, still names its folders. This
+ * platform's own alias is passed over by name (provision-save has removed it
+ * already when the Delete asks).
  */
 function _provision_platform_registered_in($real) {
   $own = ltrim((string) d()->name, '@') . '.alias.drushrc.php';
@@ -3926,12 +3955,47 @@ function _provision_platform_registered_in($real) {
       continue;
     }
     $text = @file_get_contents($file);
-    if (!is_string($text) || !preg_match("/'root' => '([^']+)'/", $text, $m)) {
+    if (!is_string($text) || !preg_match_all("/'(?:root|repo_path|git_repository_path|composer_project_path|composer_git_path)' => '([^']+)'/", $text, $m)) {
       continue;
     }
-    $other = realpath($m[1]);
-    if ($other !== FALSE && strpos($other . '/', $real . '/') === 0) {
+    foreach ($m[1] as $path) {
+      $other = _provision_path_web_group_real($path);
+      if ($other !== FALSE && _provision_path_web_group_below($other, $real)) {
+        return basename($file, '.alias.drushrc.php');
+      }
+    }
+  }
+  return FALSE;
+}
+
+/**
+ * The name of a site in $real that is not on the platform being deleted, or
+ * FALSE.
+ *
+ * A repository can hold more docroots than the platform's own. A site on one
+ * of them that no platform alias names any more is found by its own alias, or
+ * by the site folder with a settings.php it left there.
+ */
+function _provision_platform_foreign_site_in($real) {
+  $own = _provision_platform_real_docroot(d()->root);
+  $files = glob(drush_server_home() . '/.drush/*.alias.drushrc.php');
+  foreach (is_array($files) ? $files : array() as $file) {
+    $text = @file_get_contents($file);
+    if (!is_string($text) || strpos($text, "'context_type' => 'site'") === FALSE || !preg_match("/'root' => '([^']+)'/", $text, $m)) {
+      continue;
+    }
+    $root = _provision_platform_real_docroot($m[1]);
+    if ($root !== FALSE && $root !== $own && _provision_path_web_group_below($root, $real)) {
       return basename($file, '.alias.drushrc.php');
+    }
+  }
+  foreach (array('', '/*', '/*/*') as $sub) {
+    $files = glob(_provision_glob_quote($real) . $sub . '/sites/*/settings.php');
+    foreach (is_array($files) ? $files : array() as $file) {
+      $dir = dirname($file);
+      if (basename($dir) !== 'default' && !is_link($dir) && realpath(dirname(dirname($dir))) !== $own) {
+        return basename($dir);
+      }
     }
   }
   return FALSE;
@@ -4145,16 +4209,23 @@ function _provision_platform_delete_sites_error($sites) {
 }
 
 /**
- * Keep a deploy folder of the platform being deleted that holds another
- * platform's root.
+ * Keep a deploy folder of the platform being deleted that something else on
+ * the account uses.
  *
  * hosting_git's and hosting_deploy's post-delete hooks remove a platform's
- * repository or Composer project folder when it differs from the root. A
- * folder that also holds another registered platform's root is that
- * platform's too: unset its path for this process, as on a platform
- * deployed by neither, so the hooks pass it over.
+ * repository or Composer project folder when it differs from the root. The
+ * folder is typed on the form and may have been there before the platform.
+ * One that also holds another registered platform's root or repository, or a
+ * site, is theirs too; one of the account's own layout, or one a repository
+ * was to be cloned into that is none, is not this platform's. Unset its path
+ * for this process, as on a platform deployed by neither, so the hooks pass
+ * it over.
  */
 function _provision_platform_keep_held_deploy_paths() {
+  // Where nothing was built the Delete keeps the disk by itself, and a deploy
+  // hook may still remove the leftover of its own cut-off build.
+  $docroot = _provision_platform_real_docroot(d()->root);
+  $built = $docroot !== FALSE && is_file($docroot . '/index.php');
   // A path equal to the stored root counts too: the hooks compare it with the
   // root the Delete serves (its docroot/, html/ or web/ when the folder has
   // no index.php), and then remove the whole folder.
@@ -4167,12 +4238,21 @@ function _provision_platform_keep_held_deploy_paths() {
     if ($real === FALSE) {
       continue;
     }
-    $other = _provision_platform_registered_in($real);
-    if ($other !== FALSE) {
-      drush_log(dt('DELETE/DEPLOY/KEPT @path also holds the root of @other: it stays', array(
-        '@path' => $path,
-        '@other' => $other,
-      )), 'warning');
+    $why = '';
+    if (_provision_path_is_account_dir($real)) {
+      $why = dt('is a directory of the account itself');
+    }
+    elseif (($other = _provision_platform_registered_in($real)) !== FALSE) {
+      $why = dt('also holds the root or the repository of @other', array('@other' => $other));
+    }
+    elseif (($site = _provision_platform_foreign_site_in($real)) !== FALSE) {
+      $why = dt('also holds the site @site, which is not on this platform', array('@site' => $site));
+    }
+    elseif ($built && $property !== 'composer_project_path' && !file_exists($real . '/.git')) {
+      $why = dt('is not a Git repository, so no clone made it');
+    }
+    if ($why !== '') {
+      drush_log(dt('DELETE/DEPLOY/KEPT @path @why: it is not removed as a deploy folder', array('@path' => $path, '@why' => $why)), 'warning');
       d()->$property = NULL;
     }
   }
