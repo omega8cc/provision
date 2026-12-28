@@ -235,13 +235,15 @@ class Provision_Config_Nginx_Subdir extends Provision_Config_Http {
    */
   function location_config() {
     $lines = '';
-    foreach (drush_command_invoke_all('provision_nginx_subdir_config', d()->uri, $this->data) as $config) {
+    $answers = drush_command_invoke_all('provision_nginx_subdir_config', d()->uri, $this->data);
+    // Drush merges answers that are arrays, so one can hold another.
+    array_walk_recursive($answers, function ($config) use (&$lines) {
       foreach (explode("\n", (string) $config) as $line) {
         if (trim($line) !== '') {
           $lines .= '  ' . trim($line) . "\n";
         }
       }
-    }
+    });
     return $lines;
   }
 
