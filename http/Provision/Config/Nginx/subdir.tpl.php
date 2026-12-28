@@ -207,6 +207,19 @@ $boa_geo_key_part = (strpos($boa_zones_body, 'map $boa_geo_vary $boa_geo_key {')
 // as in the full-domain vhost include: the subdirectory's Drupal 8+ cron
 // location passes to $boa_cron_socket only when the same file declares it.
 $boa_cron_pool_map = (strpos($boa_zones_body, 'map "$http_x_boa_cron_long|$boa_cron_route|$boa_cron_pool" $boa_cron_socket {') !== FALSE);
+// The three cron locations are for the server itself. The wildcard SSL front
+// reaches them from 127.0.0.1 for every visitor, which the allow lines take for
+// the server. It always writes the caller's address to X-Real-IP, over whatever
+// was sent, and the address and port the caller connected to to X-Forwarded-By:
+// the server's own call has the same address in both, as the front judges it.
+// Without the first header the request came direct, and the allow lines decide.
+$server_only = <<<'NGINX'
+    set $boa_subdir_caller "$http_x_real_ip|$http_x_forwarded_by";
+    if ($boa_subdir_caller !~ "^(?:\||(.+)\|\1:[0-9]+$)") {
+      return 403;
+    }
+
+NGINX;
 if (strpos($boa_zones_body, 'map $args $is_amp_chain') !== FALSE):
 ?>
 ###
@@ -539,6 +552,7 @@ if (strpos($boa_zones_body, 'zone=bgp_flood') !== FALSE):
 
     allow 127.0.0.1;
     deny all;
+<?php print $server_only; ?>
 
     try_files /cron.php $uri =404;
     auth_basic off;
@@ -560,6 +574,7 @@ if (strpos($boa_zones_body, 'zone=bgp_flood') !== FALSE):
   location ^~ /<?php print $subdir; ?>/cron/ {
     allow 127.0.0.1;
     deny all;
+<?php print $server_only; ?>
     auth_basic off;
     try_files "" @cron_modern_<?php print $subdir_loc; ?>;
   }
@@ -603,6 +618,7 @@ if (strpos($boa_zones_body, 'zone=bgp_flood') !== FALSE):
 
     allow 127.0.0.1;
     deny all;
+<?php print $server_only; ?>
 
     try_files /core/cron.php =404;
     auth_basic off;
