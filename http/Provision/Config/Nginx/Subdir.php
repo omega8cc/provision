@@ -221,10 +221,35 @@ class Provision_Config_Nginx_Subdir extends Provision_Config_Http {
     return $e[1];
   }
 
+  /**
+   * Lines modules add to this site's own locations in the conf.
+   *
+   * Never the vhost's $extra_config: the domain's vhost includes this conf at
+   * server level beside others, where one of its lines a second time is a
+   * configuration error. The template prints these inside its locations.
+   *
+   * @return
+   *   The lines, indented and each with its line end, or an empty string.
+   *
+   * @see drush_hook_provision_nginx_subdir_config()
+   */
+  function location_config() {
+    $lines = '';
+    foreach (drush_command_invoke_all('provision_nginx_subdir_config', d()->uri, $this->data) as $config) {
+      foreach (explode("\n", (string) $config) as $line) {
+        if (trim($line) !== '') {
+          $lines .= '  ' . trim($line) . "\n";
+        }
+      }
+    }
+    return $lines;
+  }
+
   function process() {
     parent::process();
     $this->data['uri'] = $this->uri();
     $this->data['subdir'] = $this->subdir();
+    $this->data['location_config'] = $this->location_config();
     if (!$this->site_enabled) {
       $this->template = $this->disabled_template;
     }

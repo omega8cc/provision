@@ -270,6 +270,7 @@ location ^~ /<?php print $subdir; ?>/sites/default/files {
 
 
   root  <?php print "{$this->root}"; ?>;
+<?php print $location_config; ?>
 
   location ~* ^/<?php print $subdir; ?>/sites/default/files/imagecache {
     access_log off;
@@ -315,6 +316,12 @@ location = /<?php print $subdir; ?> {
 location ^~ /<?php print $subdir; ?>/ {
 
   root  <?php print "{$this->root}"; ?>;
+<?php
+// Lines modules add for this site (its own password). Every location below
+// inherits them; the named locations at the end of this file sit at server
+// level and get them each, or the domain's own lines would count there.
+print $location_config;
+?>
 
   ###
   ### Every request under /<?php print $subdir; ?>/ ends in one of the nested locations below
@@ -1837,6 +1844,7 @@ if (strpos($boa_zones_body, 'zone=bgp_flood') !== FALSE):
 ###
 location @cache_<?php print $subdir_loc; ?> {
   root  <?php print "{$this->root}"; ?>;
+<?php print $location_config; ?>
   if ( $request_method = POST ) {
     set $nocache_details "Method";
     return 405;
@@ -1875,6 +1883,7 @@ location @cache_<?php print $subdir_loc; ?> {
 location @drupal_<?php print $subdir_loc; ?> {
 
   root  <?php print "{$this->root}"; ?>;
+<?php print $location_config; ?>
 
   ###
   ### Detect Drupal core variant
@@ -1917,6 +1926,7 @@ location @drupal_<?php print $subdir_loc; ?> {
 ###
 location @legacy_<?php print $subdir_loc; ?> {
   root  <?php print "{$this->root}"; ?>;
+<?php print $location_config; ?>
   set $location_detected "Legacy";
   rewrite ^/<?php print $subdir; ?>/(.*)$ /<?php print $subdir; ?>/index.php?q=$1 last;
 }
@@ -1926,6 +1936,7 @@ location @legacy_<?php print $subdir_loc; ?> {
 ###
 location @regular_<?php print $subdir_loc; ?> {
   root  <?php print "{$this->root}"; ?>;
+<?php print $location_config; ?>
   set $location_detected "Regular";
   rewrite ^ /<?php print $subdir; ?>/index.php?$query_string? last;
 }
@@ -1935,6 +1946,7 @@ location @regular_<?php print $subdir_loc; ?> {
 ###
 location @modern_<?php print $subdir_loc; ?> {
   root  <?php print "{$this->root}"; ?>;
+<?php print $location_config; ?>
   set $location_detected "Modern";
   ###
   ### A method other than GET or HEAD on an existing file goes to Drupal
@@ -1952,6 +1964,7 @@ location @modern_<?php print $subdir_loc; ?> {
 ### set $nocache_details "Cache" runs again and erases a location's "Skip".
 ###
 location @index_modern_<?php print $subdir_loc; ?> {
+<?php print $location_config; ?>
   rewrite ^ /<?php print $subdir; ?>/index.php?$query_string? last;
 }
 
@@ -1961,6 +1974,7 @@ location @index_modern_<?php print $subdir_loc; ?> {
 location @allowupdate_<?php print $subdir_loc; ?> {
 
   root  <?php print "{$this->root}"; ?>;
+<?php print $location_config; ?>
   limit_conn limreq 8;
   include fastcgi_params;
 
@@ -2009,6 +2023,7 @@ location @allowupdate_<?php print $subdir_loc; ?> {
 location @allowauthorize_<?php print $subdir_loc; ?> {
 
   root  <?php print "{$this->root}"; ?>;
+<?php print $location_config; ?>
   limit_conn limreq 8;
   include fastcgi_params;
 

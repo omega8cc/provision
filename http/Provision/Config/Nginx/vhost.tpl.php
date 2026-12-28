@@ -140,6 +140,7 @@ if ($this->redirection || !$this->redirection) {
       $alias_url = str_replace('/', '.', $alias_url);
       print "  server_name  {$alias_url};\n";
       print "  root  {$this->root};\n";
+      print "  {$extra_config}\n";
       print "  include  " . $server->include_path . "/ip_access/{$this->uri}.conf*;\n";
       print "  set \$boa_ua_lk_self \"0\";\n";
       print "  include  " . $server->include_path . "/user_admin_access/{$this->uri}.conf*;\n";
