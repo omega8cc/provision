@@ -2108,7 +2108,10 @@ location @cron_modern_<?php print $subdir_loc; ?> {
   fastcgi_param  SCRIPT_NAME         /<?php print $subdir; ?>/index.php;
   fastcgi_param  DOCUMENT_URI        /<?php print $subdir; ?>/index.php;
   fastcgi_param  PHP_SELF            /<?php print $subdir; ?>/index.php;
-  fastcgi_param  QUERY_STRING        $args;
+  # The scheduled call carries its key in the path: the site gets the path this
+  # location matched, and no query.
+  fastcgi_param  REQUEST_URI         $uri;
+  fastcgi_param  QUERY_STRING        "";
 
 <?php if ($satellite_mode == 'boa' && !empty($boa_cron_pool_map)): ?>
   # BOA's own cron call to a Drupal 9.5+ site goes to the account's
