@@ -261,6 +261,27 @@ function drush_hook_provision_nginx_vhost_config($uri, $data) {
 }
 
 /**
+ * Append Nginx configuration to the locations of a subdirectory site.
+ *
+ * The lines go inside each location that serves the site under its
+ * subdirectory, never at server level: the conf is included by the vhost of the
+ * domain, beside those of the domain's other subdirectory sites. Return
+ * directives a location takes, one a line, and no location or block.
+ *
+ * @param $uri
+ *   The site's own name; $data['uri'] is the domain it lives under.
+ * @param $data
+ *   Associative array of data from Provision_Config_Nginx_Subdir::data.
+ *
+ * @return
+ *   Lines to add to the locations, or an empty string.
+ *
+ * @see Provision_Config_Nginx_Subdir::location_config()
+ */
+function drush_hook_provision_nginx_subdir_config($uri, $data) {
+}
+
+/**
  * Specify a different template for rendering a config file.
  *
  * @param $config
