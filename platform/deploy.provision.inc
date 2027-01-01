@@ -302,6 +302,12 @@ function drush_provision_drupal_post_provision_deploy() {
         // task reads them as "its database updates ran", and here none did.
         drush_set_error('PROVISION_UPGRADE_UPDATEDB', dt("UPGRADE/UPDATEDB Drush 15 stopped at Drupal's requirements check on the new platform (the [error] lines above @fail) before running any update: its database updates were not applied, so the move stops.", array('@fail' => $fail)));
       }
+      elseif ($strict && drush_get_option('provision_site_local_updatedb_verdict', '') === 'boot') {
+        // Core's dr did not boot the site, so it never offered updatedb. The
+        // container rebuild that follows boots the same site and logs why it
+        // could not. The Upgrade task reads these words.
+        drush_set_error('PROVISION_UPGRADE_UPDATEDB', dt("UPGRADE/UPDATEDB Drupal's own command could not start this site on the new platform, so no database update ran (a REBUILD/CORE/FAIL line above, where there is one, names the cause)."));
+      }
       elseif ($strict) {
         drush_set_error('PROVISION_UPGRADE_UPDATEDB', dt("UPGRADE/UPDATEDB Drupal's database updates did not finish on the new platform (see the lines above @fail).", array('@fail' => $fail)));
       }
