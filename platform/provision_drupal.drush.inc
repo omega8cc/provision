@@ -1218,6 +1218,98 @@ function _provision_drupal_site_never_installed() {
 }
 
 /**
+ * The oldest release of each Drupal major that works with MySQL 8 or newer.
+ *
+ * The one place Provision has them. BOA's readiness check has the same ones
+ * in classify_codebase() of aegir/tools/bin/codebasecheck: a change here is
+ * a change there.
+ */
+function _provision_drupal_mysql8_floors() {
+  return array(
+    6 => '6.51',
+    7 => '7.76',
+    8 => '8.6.0',
+  );
+}
+
+/**
+ * The version of the Drupal core at a platform's root, read from its files,
+ * or '' when none of them names one.
+ *
+ * Never by booting it: an old core ends the process on a newer database. A
+ * file that is a link is followed, as a core kept in a shared store needs.
+ */
+function _provision_drupal_core_version_read($root) {
+  $docroot = _provision_platform_real_docroot($root);
+  if (!is_string($docroot) || $docroot === '') {
+    return '';
+  }
+  $probes = array(
+    '/core/lib/Drupal.php' => '/^\s*const\s+VERSION\s*=\s*[\'"]([^\'"]+)[\'"]/m',
+    '/includes/bootstrap.inc' => '/^\s*define\(\s*[\'"]VERSION[\'"]\s*,\s*[\'"]([^\'"]+)[\'"]/m',
+    '/modules/system/system.module' => '/^\s*define\(\s*[\'"]VERSION[\'"]\s*,\s*[\'"]([^\'"]+)[\'"]/m',
+  );
+  foreach ($probes as $file => $pattern) {
+    if (!is_file($docroot . $file)) {
+      continue;
+    }
+    $code = @file_get_contents($docroot . $file);
+    if (is_string($code) && preg_match($pattern, $code, $match)) {
+      return $match[1];
+    }
+  }
+  return '';
+}
+
+/**
+ * Whether a Drupal core of this version is below its MySQL 8 floor.
+ *
+ * Only the numbers count, as in the readiness check: 7.76-dev is 7.76. A
+ * version that is not numbers and dots up to its suffix is never below.
+ */
+function _provision_drupal_core_below_mysql8_floor($version) {
+  if (!preg_match('/^(([0-9]+)(?:\.[0-9]+)*)(?:[^0-9.].*)?$/D', (string) $version, $match)) {
+    return FALSE;
+  }
+  $floors = _provision_drupal_mysql8_floors();
+  $major = (int) $match[2];
+  return isset($floors[$major]) && version_compare($match[1], $floors[$major], '<');
+}
+
+/**
+ * The version of this site's Drupal core when that core does not work with
+ * the database server the site is on, or ''.
+ *
+ * Such a core cannot open a database connection (Drupal 7) or read its list
+ * of modules (Drupal 6) on MySQL 8 or newer, so nothing may boot it there.
+ * '' as well when the core or the server cannot be read, and on MariaDB,
+ * whose version numbers mean something else: the caller then does what it
+ * does for any site. PHP 5.6-safe.
+ */
+function _provision_drupal_core_too_old_for_db() {
+  if (d()->type !== 'site' || provision_platform_is_backdrop(d()) || provision_platform_is_foreign_cms(d())) {
+    return '';
+  }
+  $core = _provision_drupal_core_version_read(d()->root);
+  if (!_provision_drupal_core_below_mysql8_floor($core)) {
+    return '';
+  }
+  $db = d()->service('db');
+  // A session opened for this question alone must not bring a warning into a
+  // task that has none.
+  if (!is_object($db) || !method_exists($db, 'server_version_quiet')
+    || (method_exists($db, 'connect_would_warn') && $db->connect_would_warn())) {
+    return '';
+  }
+  $server = $db->server_version_quiet();
+  if (!is_string($server) || stripos($server, 'mariadb') !== FALSE
+    || !preg_match('/^([0-9]+)\.[0-9]/', $server, $match) || (int) $match[1] < 8) {
+    return '';
+  }
+  return $core;
+}
+
+/**
  * The install refusal for a store still at the new site's name.
  *
  * Built from what the account can see (the share file, the host's switch);
