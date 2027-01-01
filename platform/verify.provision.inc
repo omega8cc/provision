@@ -190,6 +190,10 @@ function drush_provision_drupal_pre_provision_verify() {
         drush_log(dt('EARLY/VERIFY/LOCAL/DRUSH/LOCK with provision_lock_drush_local_vnd'), 'info');
         provision_lock_drush_local_vnd();
       }
+      else {
+        // Locked already: a Drupal 12 platform that has no Drush is asked here.
+        _provision_verify_missing_drush(d()->root);
+      }
     }
 
     provision_file()->writable(d()->root . '/sites')
