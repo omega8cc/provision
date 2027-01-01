@@ -104,6 +104,8 @@ function drush_provision_drupal_pre_provision_migrate($platform, $new_name = NUL
   if (provision_platform_is_foreign_cms(d())) {
     return;
   }
+  // What the rollback puts back: a disabled site stays disabled.
+  drush_set_option('migrate_source_enabled', (bool) d()->site_enabled);
   // One flow at a time owns the account's dump store and its flag: a
   // second waits here for the first to end (provision_internal_flag_set()).
   if (!provision_internal_flag_set('Adding Internal-DB-Backup Flag-File drush_provision_drupal_pre_provision_migrate')) {
@@ -167,6 +169,11 @@ function drush_provision_drupal_pre_provision_migrate_rollback($platform, $new_n
     // The target verify pointed the client's link at the copy the command
     // rollback removed: point it back at the site.
     _provision_client_create_symlink();
+    // settings.php above is written without its offline flag either way, so a
+    // later Enable is enough. The vhost, written below and by the http
+    // rollback, is the one the site had: a site that was disabled before the
+    // task keeps its address and its files closed.
+    d()->site_enabled = (bool) drush_get_option('migrate_source_enabled', TRUE);
   }
 
   // Once the source is being retired, this package holds the only copy of its
@@ -380,7 +387,7 @@ function drush_provision_drupal_provision_migrate($platform, $new_name = NULL) {
         // which re-saved the context from a site record still naming the old
         // platform, and booted the old code against the cache namespace the
         // new copy had just filled.
-        provision_backend_invoke('@hostmaster', 'hosting-task', array($local_uri_verify, 'verify'), array('force' => TRUE));
+        _provision_drupal_verify_source($local_uri_verify, _provision_drupal_old_core_to_leave($platform), 'Migrate');
         // That verify re-saved the context from the site record: the copy
         // keeps its encryption settings, not the ones read when this task
         // began (they differ when Encryption changed while it was queued).

@@ -39,5 +39,11 @@ function drush_provision_drupal_post_provision_enable() {
     if (drush_drupal_major_version() >= 7 && function_exists('provision_db_tls_settings_follow')) {
       provision_db_tls_settings_follow('_provision_drupal_create_settings_file');
     }
+    // Not refused: Enable is how the owner of a disabled site gets to its
+    // Migrate, and a Migrate is what such a site needs.
+    $old_core = _provision_drupal_core_too_old_for_db();
+    if ($old_core !== '') {
+      drush_log(dt("Drupal @core does not work with this server's database, so this site shows an error page for now. Run Migrate next, to a current platform of the same Drupal version.", array('@core' => $old_core)), 'warning');
+    }
   }
 }

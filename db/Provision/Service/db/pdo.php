@@ -89,6 +89,17 @@ class Provision_Service_db_pdo extends Provision_Service_db {
     $options[provision_db_tls_pdo_key()] = $ca;
   }
 
+  /**
+   * Whether a session opened now would log the warning of tls_options(); FALSE
+   * while one is open, which has logged it. For a caller that only asks the
+   * server something its task can do without.
+   */
+  function connect_would_warn() {
+    $host = isset($this->creds['host']) ? $this->creds['host'] : '';
+    return is_null($this->conn) && function_exists('provision_db_tls_ca')
+      && provision_db_tls_ca($host) !== FALSE && !provision_db_tls_php_ok();
+  }
+
   function ensure_connected() {
     if (is_null($this->conn)) {
       $this->connect();
