@@ -2118,6 +2118,49 @@ function _provision_composer_on_task_php($php = '') {
 }
 
 /**
+ * The composer command a missing Drush may be required with here, or ''.
+ *
+ * The three cases that rule the require out before it starts, each logged as
+ * an advisory: composer patches in the codebase, a composer.json the backend
+ * cannot write, and a lock that does not accept the PHP the platform's tasks
+ * run (why each does: _provision_require_site_local_drush()). Nothing in the
+ * codebase changes, so a caller may ask before it opens anything.
+ *
+ * @param string $approot
+ *   The codebase root.
+ * @param string $docroot
+ *   The platform's docroot, where its tasks' PHP is read.
+ *
+ * @return string
+ */
+function _provision_require_drush_composer($approot, $docroot = '') {
+  if (_provision_codebase_has_composer_patches($approot)) {
+    drush_log(dt('DRUSH/DRUSH skipped composer require drush/drush in @root: the codebase carries composer patches, and a resolve on this box would re-install the patched packages without their patches; it keeps no site-local Drush until it is built with one', array(
+      '@root' => $approot,
+    )), 'advisory');
+    return '';
+  }
+  // A codebase the backend cannot write is its owner's.
+  if (!is_writable(rtrim($approot, '/') . '/composer.json')) {
+    drush_log(dt('DRUSH/DRUSH skipped composer require drush/drush in @root: composer.json is not writable by the backend, the codebase belongs to its owner; it keeps no site-local Drush until it is built with one', array(
+      '@root' => $approot,
+    )), 'advisory');
+    return '';
+  }
+  $composer = _provision_composer_on_task_php(_provision_codebase_task_php($docroot !== '' ? $docroot : $approot));
+  $check = drush_shell_cd_and_exec($approot, $composer . ' check-platform-reqs --no-plugins --no-interaction');
+  $check_output = implode('', drush_shell_exec_output());
+  if (!$check) {
+    drush_log(dt('DRUSH/DRUSH skipped composer require drush/drush in @root: the codebase lock does not accept this PHP, so no resolve was started and the codebase is left as it was; it keeps no site-local Drush until it is built with one: @out', array(
+      '@root' => $approot,
+      '@out' => $check_output,
+    )), 'advisory');
+    return '';
+  }
+  return $composer;
+}
+
+/**
  * Bring the site-local Drush into a platform that ships without one.
  *
  * Runs composer require drush/drush in the codebase root, but only after
@@ -2210,27 +2253,8 @@ function _provision_composer_on_task_php($php = '') {
  * Drupal 10 gets the constraint, every other major the bare require.
  */
 function _provision_require_site_local_drush($approot, $docroot = '') {
-  if (_provision_codebase_has_composer_patches($approot)) {
-    drush_log(dt('DRUSH/DRUSH skipped composer require drush/drush in @root: the codebase carries composer patches, and a resolve on this box would re-install the patched packages without their patches; it keeps no site-local Drush until it is built with one', array(
-      '@root' => $approot,
-    )), 'advisory');
-    return FALSE;
-  }
-  // A codebase the backend cannot write is its owner's (see above).
-  if (!is_writable(rtrim($approot, '/') . '/composer.json')) {
-    drush_log(dt('DRUSH/DRUSH skipped composer require drush/drush in @root: composer.json is not writable by the backend, the codebase belongs to its owner; it keeps no site-local Drush until it is built with one', array(
-      '@root' => $approot,
-    )), 'advisory');
-    return FALSE;
-  }
-  $composer = _provision_composer_on_task_php(_provision_codebase_task_php($docroot !== '' ? $docroot : $approot));
-  $check = drush_shell_cd_and_exec($approot, $composer . ' check-platform-reqs --no-plugins --no-interaction');
-  $check_output = implode('', drush_shell_exec_output());
-  if (!$check) {
-    drush_log(dt('DRUSH/DRUSH skipped composer require drush/drush in @root: the codebase lock does not accept this PHP, so no resolve was started and the codebase is left as it was; it keeps no site-local Drush until it is built with one: @out', array(
-      '@root' => $approot,
-      '@out' => $check_output,
-    )), 'advisory');
+  $composer = _provision_require_drush_composer($approot, $docroot);
+  if ($composer === '') {
     return FALSE;
   }
   $major = drush_drupal_major_version();
@@ -3414,6 +3438,56 @@ function provision_unlock_drush_only() {
 }
 
 /**
+ * Ask again, at a platform's Verify, for the Drush a locked Drupal 12 lacks.
+ *
+ * The require of a missing Drush sits in the unlock and the lock, and a Verify
+ * locks only what is not locked. A Drupal 12 platform locked without a Drush,
+ * as every one verified before the require could resolve there was, would
+ * never be asked again by its Verify. Called only where the lock is not
+ * needed, so a Verify asks once: here or in that lock.
+ *
+ * What rules the require out is asked first, while the platform is closed.
+ * Then the window is the one Unlock and Lock Local Drush open and close, with
+ * the require in the unlock and the start check after it, and the lock follows
+ * whatever came of them. Drupal 12 alone: every other major stays as it is.
+ * Must remain PHP 5.6 compatible (legacy servers).
+ *
+ * @param string $root
+ *   The platform root (d()->root), its codebase status read.
+ *
+ * @return bool|null
+ *   Whether the codebase has a Drush now; NULL when it was not asked for.
+ */
+function _provision_verify_missing_drush($root) {
+  if (drush_drupal_major_version() != 12) {
+    return NULL;
+  }
+  // The codebase root, as the lock and the unlock find it.
+  if (is_dir($root . '/vendor/symfony/console/Input')) {
+    $approot = $root;
+  }
+  elseif (is_dir($root . '/../vendor/symfony/console/Input')) {
+    $approot = $root . '/../';
+  }
+  else {
+    return NULL;
+  }
+  if (_provision_codebase_has_drush($approot)) {
+    return NULL;
+  }
+  if (_provision_require_drush_composer($approot, $root) === '') {
+    return FALSE;
+  }
+  drush_log(dt('EARLY/VERIFY/LOCAL/DRUSH/UNLOCK with provision_unlock_drush_local_vnd (this platform was locked without a site-local Drush)'), 'info');
+  if (provision_unlock_drush_local_vnd()) {
+    _provision_site_local_drush_note_dead($root);
+  }
+  drush_log(dt('EARLY/VERIFY/LOCAL/DRUSH/LOCK with provision_lock_drush_local_vnd'), 'info');
+  provision_lock_drush_local_vnd();
+  return _provision_codebase_has_drush($approot);
+}
+
+/**
  * Lock Site-Local Drush And Symfony/Console etc
  * to avoid conflicts with Aegir own drush version.
  */
@@ -3444,13 +3518,16 @@ function provision_lock_drush_local_vnd() {
     $dru_dru_dru_php_local = d()->root . '/vendor/drush/drush/drush.php';
     $dru_dru_dru_php_above = d()->root . '/../vendor/drush/drush/drush.php';
 
+    // On Drupal 12 the unlock of this same task asked for a missing Drush
+    // already: the lock that closes its window does not ask a second time.
+    $asked_here = ($unlocked_here && drush_drupal_major_version() == 12);
     if (provision_file()->exists($dru_vnd_symf_con_inp_loc)->status()) {
-      if (!_provision_codebase_has_drush(d()->root)) {
+      if (!$asked_here && !_provision_codebase_has_drush(d()->root)) {
         _provision_require_site_local_drush(d()->root, d()->root);
       }
     }
     elseif (provision_file()->exists($dru_vnd_symf_con_inp_abo)->status()) {
-      if (!_provision_codebase_has_drush(d()->root . "/../")) {
+      if (!$asked_here && !_provision_codebase_has_drush(d()->root . "/../")) {
         _provision_require_site_local_drush(d()->root . "/../", d()->root);
       }
     }
