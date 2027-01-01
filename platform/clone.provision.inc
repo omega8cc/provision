@@ -185,7 +185,7 @@ function drush_provision_drupal_provision_clone($new_name, $platform = null) {
     }
     // We should update also the info collected about the site before running clone.
     $local_uri_verify = '@' . d()->uri;
-    provision_backend_invoke('@hostmaster', 'hosting-task', array($local_uri_verify, 'verify'), array('force' => TRUE));
+    _provision_drupal_verify_source($local_uri_verify, _provision_drupal_old_core_to_leave($platform), 'Clone');
     sleep(5); // A small trick to avoid high load and race conditions.
   }
 
@@ -305,7 +305,7 @@ function drush_provision_drupal_provision_clone($new_name, $platform = null) {
     if (!is_file($enable_fast_track)) {
       sleep(5); // A small trick to avoid high load and race conditions.
       // Verify again also original site via frontend to avoid issue #1004526
-      provision_backend_invoke('@hostmaster', 'hosting-task', array($local_uri_verify, 'verify'), array('force' => TRUE));
+      _provision_drupal_verify_source($local_uri_verify, _provision_drupal_old_core_to_leave($platform));
     }
 
     $backup_path = d('@server_master')->backup_path;

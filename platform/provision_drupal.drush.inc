@@ -1310,6 +1310,150 @@ function _provision_drupal_core_too_old_for_db() {
 }
 
 /**
+ * The line a Verify logs right before it starts a core that does not work
+ * with this server's database.
+ *
+ * Everything the Verify does before that start is done by then. A Migrate or
+ * a Clone looks for this very line (_provision_drupal_verify_ended_at_old_core()).
+ */
+function _provision_drupal_old_core_start_line($core) {
+  return dt("Drupal @core does not work with this server's database: its start below fails.", array('@core' => $core));
+}
+
+/**
+ * Whether the Verify of a Migrate's or a Clone's source ended at the start of
+ * a core this server's database can never run, and nowhere else.
+ *
+ * The Verify came as far as that start, and it left one error, whose code and
+ * message name the known cause: what MySQL 8 refuses, in an exception (Drupal
+ * 7) or a kernel that did not boot (Drupal 8), or a function of a module that
+ * was never loaded, in a fatal error (Drupal 6, with the line its caller
+ * adds). Any other error, a second one, or a Verify that never came to the
+ * start is some other failure. PHP 5.6-safe.
+ *
+ * @param mixed $result
+ *   What the Verify returned to its caller.
+ * @param string $core
+ *   The core's version, from _provision_drupal_core_too_old_for_db().
+ */
+function _provision_drupal_verify_ended_at_old_core($result, $core) {
+  if ($core === '' || !is_array($result) || empty($result['error_log']) || !is_array($result['error_log'])
+    || empty($result['log']) || !is_array($result['log'])) {
+    return FALSE;
+  }
+  $line = _provision_drupal_old_core_start_line($core);
+  $started = FALSE;
+  foreach ($result['log'] as $entry) {
+    if (is_array($entry) && isset($entry['message']) && $entry['message'] === $line) {
+      $started = TRUE;
+    }
+  }
+  // A Drupal 7 core before 7.9 asks for no such mode and is refused at its
+  // first query on the system table, a word MySQL 8 reserves (error 1064).
+  $refused = '/NO_AUTO_CREATE_USER|\b1064\b.*\bsystem\b/s';
+  $known = array(
+    'DRUSH_EXECUTION_EXCEPTION' => $refused,
+    'DRUSH_DRUPAL_KERNEL_BOOT' => $refused,
+    'DRUSH_NOT_COMPLETED' => '/Call to undefined function /',
+  );
+  if ((int) $core === 6) {
+    // Pressflow has an exception handler of its own, which under PHP 7 takes
+    // the missing function: Drush then names no cause. Running out of memory
+    // is still named.
+    $known['DRUSH_NOT_COMPLETED'] = '/Call to undefined function |unrecoverable error\.\s*$/D';
+  }
+  $ended = 0;
+  $callers = 0;
+  foreach ($result['error_log'] as $code => $messages) {
+    foreach ((array) $messages as $message) {
+      if ($code === 'DRUSH_APPLICATION_ERROR') {
+        $callers++;
+      }
+      elseif (isset($known[$code]) && preg_match($known[$code], (string) $message)) {
+        $ended++;
+      }
+      else {
+        return FALSE;
+      }
+    }
+  }
+  return $started && $ended === 1 && $callers <= (isset($result['error_log']['DRUSH_NOT_COMPLETED']) ? 1 : 0);
+}
+
+/**
+ * The version of the source's core when a Migrate or Clone may go on past a
+ * Verify that fails at starting it, or ''.
+ *
+ * Only towards a platform whose own core works here: towards another one, or
+ * on the site's own platform, the copy could not be built either, and the
+ * task had better end at the Verify.
+ *
+ * @param string $platform
+ *   The target platform's context name; NULL for the site's own.
+ */
+function _provision_drupal_old_core_to_leave($platform = NULL) {
+  $core = _provision_drupal_core_too_old_for_db();
+  if ($core === '') {
+    return '';
+  }
+  $target = is_null($platform) ? d()->platform : d($platform);
+  if (!is_object($target) || empty($target->root)
+    || _provision_drupal_core_below_mysql8_floor(_provision_drupal_core_version_read($target->root))) {
+    return '';
+  }
+  return $core;
+}
+
+/**
+ * Verify a Migrate's or a Clone's source site through the panel.
+ *
+ * It saves the site's settings from the panel's record, its aliases among
+ * them, and it ends the task early when the site cannot verify: keep it.
+ *
+ * With $old_core, a core this server's database can never run, the Verify is
+ * the same and only its end is read here: its failure at starting that core
+ * does not end the task, every other failure does. Its errors would otherwise
+ * be this task's own, and the panel would show a finished move as failed.
+ *
+ * @param string $site
+ *   The site's context name.
+ * @param string $old_core
+ *   What _provision_drupal_old_core_to_leave() returned.
+ * @param string $task
+ *   The task's name for the log line; '' to say nothing.
+ */
+function _provision_drupal_verify_source($site, $old_core = '', $task = '') {
+  if ($old_core === '') {
+    provision_backend_invoke('@hostmaster', 'hosting-task', array($site, 'verify'), array('force' => TRUE));
+    return;
+  }
+  $result = drush_invoke_process('@hostmaster', 'hosting-task', array($site, 'verify'), array('force' => TRUE), array(
+    'method' => 'GET',
+    'integrate' => FALSE,
+    'dispatch-using-alias' => TRUE,
+    'drush-script' => DRUSH_COMMAND,
+  ));
+  if (_provision_drupal_verify_ended_at_old_core($result, $old_core)) {
+    if ($task !== '') {
+      drush_log(dt("This site could not be checked on its old platform: Drupal @core does not work with this server's database. The @task goes on; the copy is built and updated on the new platform.", array('@core' => $old_core, '@task' => $task)), 'notice');
+    }
+    return;
+  }
+  if (is_array($result) && !empty($result['error_log']) && is_array($result['error_log'])) {
+    foreach ($result['error_log'] as $code => $messages) {
+      foreach ((array) $messages as $message) {
+        drush_set_error($code, $message);
+      }
+    }
+  }
+  // Its errors were held back: a Verify that died before it could report them
+  // must not pass for one that had none.
+  if ((!is_array($result) || !empty($result['error_status'])) && !drush_get_error()) {
+    drush_set_error('PROVISION_SOURCE_VERIFY_NO_RESULT', dt('The check of this site on its old platform failed and did not say why.'));
+  }
+}
+
+/**
  * The install refusal for a store still at the new site's name.
  *
  * Built from what the account can see (the share file, the host's switch);

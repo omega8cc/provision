@@ -387,7 +387,7 @@ function drush_provision_drupal_provision_migrate($platform, $new_name = NULL) {
         // which re-saved the context from a site record still naming the old
         // platform, and booted the old code against the cache namespace the
         // new copy had just filled.
-        provision_backend_invoke('@hostmaster', 'hosting-task', array($local_uri_verify, 'verify'), array('force' => TRUE));
+        _provision_drupal_verify_source($local_uri_verify, _provision_drupal_old_core_to_leave($platform), 'Migrate');
         // That verify re-saved the context from the site record: the copy
         // keeps its encryption settings, not the ones read when this task
         // began (they differ when Encryption changed while it was queued).

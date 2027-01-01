@@ -47,6 +47,12 @@ function drush_provision_drupal_provision_verify_validate() {
       }
     }
     if (drush_drupal_major_version() < 13) {
+      // Said before the start that ends this process, for whoever reads the
+      // log and for the Migrate or Clone that started this Verify.
+      $old_core = _provision_drupal_core_too_old_for_db();
+      if ($old_core !== '') {
+        drush_log(_provision_drupal_old_core_start_line($old_core), 'notice');
+      }
       drush_bootstrap(DRUSH_BOOTSTRAP_DRUPAL_FULL);
     }
     else {
