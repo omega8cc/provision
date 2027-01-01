@@ -2151,26 +2151,34 @@ function _provision_composer_on_task_php($php = '') {
  *
  * Drupal 12 asks for a released Drush 15 only (^15@stable, which holds
  * even where the codebase allows dev stability): a box never pulls a
- * development Drush into a platform. The flag binds drush/drush alone: the
- * packages it needs follow the codebase's own minimum-stability, and
- * --prefer-stable takes their releases first. Drush 15 has no drush.php
- * and runs under core's dr, which this backend's install, database updates
- * and start check run for such a codebase (_provision_codebase_cli());
- * Drush 14 will never be released. Until Drush 15 is tagged, and what it
- * needs on Drupal 12 has a release where the codebase allows only stable
- * ones, composer refuses that require on stability and changes nothing,
- * which is an advisory naming the constraint, like the skips above; any
- * other failure is the warning every major gets.
+ * development Drush into a platform. Drush 15 has no drush.php and runs
+ * under core's dr, which this backend's install, database updates and start
+ * check run for such a codebase (_provision_codebase_cli()); Drush 14 will
+ * never be released. Beside it the require names chi-teck/
+ * drupal-code-generator:^4@dev: Drush 15 needs that package, its releases
+ * stop at Symfony 7 (4.2.0), and only its development branch takes the
+ * Symfony 8 of Drupal 12. Composer reads a stability flag from the project
+ * alone, never from a dependency, so Drush 15 by itself does not resolve on
+ * a stock Drupal 12 codebase. --prefer-stable takes a release of the
+ * generator over its branch as soon as one accepts Symfony 8. Measured
+ * 2027-01-01 on a stock Drupal 12.0.1 codebase: the two packages are added
+ * and nothing else in the lock moves. A require composer refuses changes
+ * nothing and is the warning every major gets.
+ *
+ * Composer's security advisory block stays on for every require here. A
+ * require judges the packages it adds, not the ones the lock holds: measured
+ * the same day on stock 9.5, 10.6, 11.4, 11.5 and 12.0 codebases, whose
+ * locks hold packages with open advisories, each resolves and moves none of
+ * them. Only a codebase without a composer.lock is resolved whole, its core
+ * included, and there the block may refuse the require, which leaves the
+ * codebase as it was.
  *
  * A Drupal 11.5 or newer codebase before 12 asks for Drush 13
- * (drush/drush:^13). The bare require would pick Drush 15 the day it is
- * tagged; Drush 13 is the released Drush that supports 11.5 and keeps the
- * drush.php that site owners' vdrush runs, which BOA's own 11.5 builds
- * carry too, and a codebase that brings its own Drush 15 runs under dr all
- * the same. The bare require writes ^13.8 there today for the Drush 13 it
- * resolves, already below 14: ^13 holds no tighter, so the codebase gains
- * no limit it would not have had. An older core cannot take Drush 15 and
- * keeps the commands below.
+ * (drush/drush:^13). The bare require picks Drush 15 there and writes ^15.0
+ * (measured on 11.5.1); Drush 13 supports 11.5 and keeps the drush.php that
+ * site owners' vdrush runs, which BOA's own 11.5 builds carry too, and a
+ * codebase that brings its own Drush 15 runs under dr all the same. An
+ * older core cannot take Drush 15 and keeps the commands below.
  * The core version is read from what composer recorded, else from the
  * codebase's core/lib/Drupal.php.
  *
@@ -2304,8 +2312,11 @@ function _provision_require_site_local_drush($approot, $docroot = '') {
   $drush_dir_was = file_exists($drush_dir) || is_link($drush_dir);
   $started = time();
   if ($major == 12) {
+    // Drush 15 needs the generator's development branch on this core.
+    $generator = 'chi-teck/drupal-code-generator:^4@dev';
     $package = 'drush/drush:^15@stable';
-    $result = drush_shell_cd_and_exec($approot, $bounded . $composer . ' require %s --prefer-stable --no-interaction --no-progress', $package);
+    $result = drush_shell_cd_and_exec($approot, $bounded . $composer . ' require %s %s --prefer-stable --no-interaction --no-progress', $generator, $package);
+    $package = $generator . ' ' . $package;
   }
   elseif ($cap_drush) {
     $package = 'drush/drush:^13';
@@ -2340,18 +2351,6 @@ function _provision_require_site_local_drush($approot, $docroot = '') {
   }
   elseif ($result) {
     drush_log("DRUSH/DRUSH " . $output);
-  }
-  elseif ($major == 12 && strpos($output, 'drush/drush') !== FALSE
-    && strpos($output, 'does not match your minimum-stability') !== FALSE) {
-    // Composer's own refusal of a Drush or a dependency with no release yet,
-    // which changes nothing; any other failure (a conflict, the network, a
-    // half-done install) is a warning, as on every other major.
-    drush_log(dt('DRUSH/DRUSH composer require @package did not resolve in @root: Drupal @major takes only a released Drush 15, and composer found none it can install within this codebase\'s stability settings yet, so the codebase is left as it was and keeps no site-local Drush until it is built with one: @out', array(
-      '@package' => $package,
-      '@root' => $approot,
-      '@major' => $major,
-      '@out' => $output,
-    )), 'advisory');
   }
   else {
     drush_log(dt('DRUSH/DRUSH composer require drush/drush failed in @root; it keeps no site-local Drush: @out', array(
