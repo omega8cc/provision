@@ -1218,6 +1218,242 @@ function _provision_drupal_site_never_installed() {
 }
 
 /**
+ * The oldest release of each Drupal major that works with MySQL 8 or newer.
+ *
+ * The one place Provision has them. BOA's readiness check has the same ones
+ * in classify_codebase() of aegir/tools/bin/codebasecheck: a change here is
+ * a change there.
+ */
+function _provision_drupal_mysql8_floors() {
+  return array(
+    6 => '6.51',
+    7 => '7.76',
+    8 => '8.6.0',
+  );
+}
+
+/**
+ * The version of the Drupal core at a platform's root, read from its files,
+ * or '' when none of them names one.
+ *
+ * Never by booting it: an old core ends the process on a newer database. A
+ * file that is a link is followed, as a core kept in a shared store needs.
+ */
+function _provision_drupal_core_version_read($root) {
+  $docroot = _provision_platform_real_docroot($root);
+  if (!is_string($docroot) || $docroot === '') {
+    return '';
+  }
+  $probes = array(
+    '/core/lib/Drupal.php' => '/^\s*const\s+VERSION\s*=\s*[\'"]([^\'"]+)[\'"]/m',
+    '/includes/bootstrap.inc' => '/^\s*define\(\s*[\'"]VERSION[\'"]\s*,\s*[\'"]([^\'"]+)[\'"]/m',
+    '/modules/system/system.module' => '/^\s*define\(\s*[\'"]VERSION[\'"]\s*,\s*[\'"]([^\'"]+)[\'"]/m',
+  );
+  foreach ($probes as $file => $pattern) {
+    if (!is_file($docroot . $file)) {
+      continue;
+    }
+    $code = @file_get_contents($docroot . $file);
+    if (is_string($code) && preg_match($pattern, $code, $match)) {
+      return $match[1];
+    }
+  }
+  return '';
+}
+
+/**
+ * Whether a Drupal core of this version is below its MySQL 8 floor.
+ *
+ * Only the numbers count, as in the readiness check: 7.76-dev is 7.76. A
+ * version that is not numbers and dots up to its suffix is never below.
+ */
+function _provision_drupal_core_below_mysql8_floor($version) {
+  if (!preg_match('/^(([0-9]+)(?:\.[0-9]+)*)(?:[^0-9.].*)?$/D', (string) $version, $match)) {
+    return FALSE;
+  }
+  $floors = _provision_drupal_mysql8_floors();
+  $major = (int) $match[2];
+  return isset($floors[$major]) && version_compare($match[1], $floors[$major], '<');
+}
+
+/**
+ * The version of this site's Drupal core when that core does not work with
+ * the database server the site is on, or ''.
+ *
+ * Such a core cannot open a database connection (Drupal 7) or read its list
+ * of modules (Drupal 6) on MySQL 8 or newer, so nothing may boot it there.
+ * '' as well when the core or the server cannot be read, and on MariaDB,
+ * whose version numbers mean something else: the caller then does what it
+ * does for any site. PHP 5.6-safe.
+ */
+function _provision_drupal_core_too_old_for_db() {
+  if (d()->type !== 'site' || provision_platform_is_backdrop(d()) || provision_platform_is_foreign_cms(d())) {
+    return '';
+  }
+  $core = _provision_drupal_core_version_read(d()->root);
+  if (!_provision_drupal_core_below_mysql8_floor($core)) {
+    return '';
+  }
+  $db = d()->service('db');
+  // A session opened for this question alone must not bring a warning into a
+  // task that has none.
+  if (!is_object($db) || !method_exists($db, 'server_version_quiet')
+    || (method_exists($db, 'connect_would_warn') && $db->connect_would_warn())) {
+    return '';
+  }
+  $server = $db->server_version_quiet();
+  if (!is_string($server) || stripos($server, 'mariadb') !== FALSE
+    || !preg_match('/^([0-9]+)\.[0-9]/', $server, $match) || (int) $match[1] < 8) {
+    return '';
+  }
+  return $core;
+}
+
+/**
+ * The line a Verify logs right before it starts a core that does not work
+ * with this server's database.
+ *
+ * Everything the Verify does before that start is done by then. A Migrate or
+ * a Clone looks for this very line (_provision_drupal_verify_ended_at_old_core()).
+ */
+function _provision_drupal_old_core_start_line($core) {
+  return dt("Drupal @core does not work with this server's database: its start below fails.", array('@core' => $core));
+}
+
+/**
+ * Whether the Verify of a Migrate's or a Clone's source ended at the start of
+ * a core this server's database can never run, and nowhere else.
+ *
+ * The Verify came as far as that start, and it left one error, whose code and
+ * message name the known cause: what MySQL 8 refuses, in an exception (Drupal
+ * 7) or a kernel that did not boot (Drupal 8), or a function of a module that
+ * was never loaded, in a fatal error (Drupal 6, with the line its caller
+ * adds). Any other error, a second one, or a Verify that never came to the
+ * start is some other failure. PHP 5.6-safe.
+ *
+ * @param mixed $result
+ *   What the Verify returned to its caller.
+ * @param string $core
+ *   The core's version, from _provision_drupal_core_too_old_for_db().
+ */
+function _provision_drupal_verify_ended_at_old_core($result, $core) {
+  if ($core === '' || !is_array($result) || empty($result['error_log']) || !is_array($result['error_log'])
+    || empty($result['log']) || !is_array($result['log'])) {
+    return FALSE;
+  }
+  $line = _provision_drupal_old_core_start_line($core);
+  $started = FALSE;
+  foreach ($result['log'] as $entry) {
+    if (is_array($entry) && isset($entry['message']) && $entry['message'] === $line) {
+      $started = TRUE;
+    }
+  }
+  // A Drupal 7 core before 7.9 asks for no such mode and is refused at its
+  // first query on the system table, a word MySQL 8 reserves (error 1064).
+  $refused = '/NO_AUTO_CREATE_USER|\b1064\b.*\bsystem\b/s';
+  $known = array(
+    'DRUSH_EXECUTION_EXCEPTION' => $refused,
+    'DRUSH_DRUPAL_KERNEL_BOOT' => $refused,
+    'DRUSH_NOT_COMPLETED' => '/Call to undefined function /',
+  );
+  if ((int) $core === 6) {
+    // Pressflow has an exception handler of its own, which under PHP 7 takes
+    // the missing function: Drush then names no cause. Running out of memory
+    // is still named.
+    $known['DRUSH_NOT_COMPLETED'] = '/Call to undefined function |unrecoverable error\.\s*$/D';
+  }
+  $ended = 0;
+  $callers = 0;
+  foreach ($result['error_log'] as $code => $messages) {
+    foreach ((array) $messages as $message) {
+      if ($code === 'DRUSH_APPLICATION_ERROR') {
+        $callers++;
+      }
+      elseif (isset($known[$code]) && preg_match($known[$code], (string) $message)) {
+        $ended++;
+      }
+      else {
+        return FALSE;
+      }
+    }
+  }
+  return $started && $ended === 1 && $callers <= (isset($result['error_log']['DRUSH_NOT_COMPLETED']) ? 1 : 0);
+}
+
+/**
+ * The version of the source's core when a Migrate or Clone may go on past a
+ * Verify that fails at starting it, or ''.
+ *
+ * Only towards a platform whose own core works here: towards another one, or
+ * on the site's own platform, the copy could not be built either, and the
+ * task had better end at the Verify.
+ *
+ * @param string $platform
+ *   The target platform's context name; NULL for the site's own.
+ */
+function _provision_drupal_old_core_to_leave($platform = NULL) {
+  $core = _provision_drupal_core_too_old_for_db();
+  if ($core === '') {
+    return '';
+  }
+  $target = is_null($platform) ? d()->platform : d($platform);
+  if (!is_object($target) || empty($target->root)
+    || _provision_drupal_core_below_mysql8_floor(_provision_drupal_core_version_read($target->root))) {
+    return '';
+  }
+  return $core;
+}
+
+/**
+ * Verify a Migrate's or a Clone's source site through the panel.
+ *
+ * It saves the site's settings from the panel's record, its aliases among
+ * them, and it ends the task early when the site cannot verify: keep it.
+ *
+ * With $old_core, a core this server's database can never run, the Verify is
+ * the same and only its end is read here: its failure at starting that core
+ * does not end the task, every other failure does. Its errors would otherwise
+ * be this task's own, and the panel would show a finished move as failed.
+ *
+ * @param string $site
+ *   The site's context name.
+ * @param string $old_core
+ *   What _provision_drupal_old_core_to_leave() returned.
+ * @param string $task
+ *   The task's name for the log line; '' to say nothing.
+ */
+function _provision_drupal_verify_source($site, $old_core = '', $task = '') {
+  if ($old_core === '') {
+    provision_backend_invoke('@hostmaster', 'hosting-task', array($site, 'verify'), array('force' => TRUE));
+    return;
+  }
+  $result = drush_invoke_process('@hostmaster', 'hosting-task', array($site, 'verify'), array('force' => TRUE), array(
+    'method' => 'GET',
+    'integrate' => FALSE,
+    'dispatch-using-alias' => TRUE,
+    'drush-script' => DRUSH_COMMAND,
+  ));
+  if (_provision_drupal_verify_ended_at_old_core($result, $old_core)) {
+    if ($task !== '') {
+      drush_log(dt("This site could not be checked on its old platform: Drupal @core does not work with this server's database. The @task goes on; the copy is built and updated on the new platform.", array('@core' => $old_core, '@task' => $task)), 'notice');
+    }
+    return;
+  }
+  if (is_array($result) && !empty($result['error_log']) && is_array($result['error_log'])) {
+    foreach ($result['error_log'] as $code => $messages) {
+      foreach ((array) $messages as $message) {
+        drush_set_error($code, $message);
+      }
+    }
+  }
+  // Its errors were held back: a Verify that died before it could report them
+  // must not pass for one that had none.
+  if ((!is_array($result) || !empty($result['error_status'])) && !drush_get_error()) {
+    drush_set_error('PROVISION_SOURCE_VERIFY_NO_RESULT', dt('The check of this site on its old platform failed and did not say why.'));
+  }
+}
+
+/**
  * The install refusal for a store still at the new site's name.
  *
  * Built from what the account can see (the share file, the host's switch);
